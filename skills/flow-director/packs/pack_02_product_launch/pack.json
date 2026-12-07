@@ -1,0 +1,36 @@
+{
+  "pack_id": "pack_02_product_launch",
+  "name": "Open-Source & Desktop Software Launch Trailer",
+  "display_name_zh": "开源项目/桌面软件首发宣传片模板",
+  "version": "0.1.0",
+  "license": "MIT",
+  "entry": "index.html",
+  "default_fps": 60,
+  "duration_sec": 10.0,
+  "default_aspect_ratio": "16:9",
+  "supported_aspect_ratios": ["16:9", "9:16", "1:1"],
+  "external_network_dependencies": false,
+  "deterministic_api": {
+    "seek": "window.__seekFrame(frame, fps)",
+    "configure": "window.__configure(config)",
+    "render_mode": "window.__setRenderMode(enabled)",
+    "meta": "window.__getTimelineMeta()"
+  },
+  "scenes": [
+    { "id": "hero_frame", "label": "Glass UI Hero", "start_sec": 0.0, "end_sec": 2.5 },
+    { "id": "feature_badges", "label": "Selling Badges", "start_sec": 2.5, "end_sec": 5.2 },
+    { "id": "step_cards", "label": "3-Step Pipeline", "start_sec": 5.2, "end_sec": 7.8 },
+    { "id": "github_outro", "label": "GitHub Launch Outro", "start_sec": 7.8, "end_sec": 10.0 }
+  ],
+  "defaults": {
+    "badge": "OPEN SOURCE · MIT LICENSE · v0.1.0",
+    "headline": "Flow Video Director",
+    "subline": "零封号商业大片 × 4K 无缝动态壁纸全链路导演引擎",
+    "repoSlug": "flow-video-director",
+    "version": "v0.1.0",
+    "installCmd": ".\\sync-plugin.ps1; python -m unittest discover -s tests",
+    "accentHex": "#38BDF8",
+    "secondaryHex": "#F59E0B",
+    "aspectRatio": "16:9"
+  }
+}

@@ -13,9 +13,7 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[3]
 SCHEMA = json.loads((ROOT / "schemas/project_plan.schema.json").read_text(encoding="utf-8"))
-SCHEMA["properties"]["quote_budget"]["properties"]["double_confirmed"] = {"type": "boolean"}
 SHOT = SCHEMA["properties"]["shots"]["items"]
-SHOT["properties"]["image_model"] = {"type": "string", "enum": ["local", "nano_banana_2"]}
 BLOCKS = tuple(SHOT["properties"]["prompt_5block"]["properties"])
 LOCK = "Strictly locked-off static camera, zero camera movement, zero pan, zero zoom"
 FOLEY = "Pure close-up dry ASMR foley ONLY, strictly NO background music, NO piano, NO voices"
@@ -160,10 +158,37 @@ def render_director_board_html(plan, quote, out_path):
     if errors:
         raise ValueError("\n".join(errors))
     esc = html.escape
+    title = esc(plan.get("title", plan["project_id"]))
+    mode = esc(plan["mode"])
+    provider = esc(plan["provider"])
+    aspect = esc(plan["aspect_ratio"])
+    fps = esc(str(plan["fps"]))
+    res = esc(str(plan.get("target_resolution", "4k")))
+    total_shots = len(plan["shots"])
+
+    if quote.get("can_proceed"):
+        status_label, status_cls = "已审批 · 可开拍", "status-ok"
+    elif quote.get("requires_double_confirm"):
+        status_label, status_cls = "高额消耗 · 需二次确认", "status-warn"
+    else:
+        status_label, status_cls = "待用户确认报价", "status-pending"
+
+    pool_pct = f"{quote['pool_ratio_pct']}%" if quote.get("pool_ratio_pct") is not None else "N/A"
+    api_est = f"¥{quote['total_cny']:.2f} / ${quote['total_usd']:.2f}"
+
     cards = []
-    for shot in plan["shots"]:
+    for idx, shot in enumerate(plan["shots"], start=1):
         sid = esc(shot["shot_id"])
-        lock = "<strong>lock_same_first_last_frame</strong>" if shot.get("lock_same_first_last_frame") else ""
+        kind = esc(shot["kind"])
+        dur = esc(f"{shot['duration_sec']}s")
+        cand = esc(f"×{shot.get('candidates_multiplier', 1)}")
+        tex = esc(shot.get("texture_class", "general"))
+        res_badge = esc(shot.get("native_download_res", "720p")) if shot["kind"].startswith("flow_") else esc(shot.get("image_model", "local"))
+        lock_badge = (
+            '<span class="chip chip-lock"><strong>lock_same_first_last_frame</strong> · 首尾同帧锁死</span>'
+            if shot.get("lock_same_first_last_frame")
+            else ""
+        )
         ref = shot.get("clean_base_image")
         preview = ""
         if ref and Path(ref).is_file():
@@ -172,21 +197,517 @@ def render_director_board_html(plan, quote, out_path):
                 buf = io.BytesIO()
                 image.convert("RGB").save(buf, format="JPEG", quality=85)
             data = base64.b64encode(buf.getvalue()).decode("ascii")
-            preview = f'<img src="data:image/jpeg;base64,{data}" alt="首尾参考帧">'
+            preview = (
+                f'<figure class="ref-figure"><img src="data:image/jpeg;base64,{data}" alt="首尾参考帧 {sid}">'
+                f'<figcaption>本地无水印参考原画（首尾帧锁脸）</figcaption></figure>'
+            )
         elif ref:
-            preview = f"<p>参考帧待导入 <code>{esc(ref)}</code></p>"
-        cards.append(f"<article><h2>{sid}</h2>{lock}{preview}<pre>{esc(compile_veo_prompt(shot, plan['mode']))}</pre>"
-                     f"<button>复制 Prompt</button> <code>inbox/{sid}.mp4</code></article>")
-    page = """<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>导演台</title><style>:root{color-scheme:light dark}body{font:1rem/1.6 system-ui;max-width:58rem;margin:auto;padding:1rem}
-article{border-top:1px solid gray;padding:1rem 0}pre{white-space:pre-wrap;overflow-wrap:anywhere}img{display:block;max-width:12rem}
-button{font:inherit;cursor:pointer}</style>"""
-    page += f"<h1>{esc(plan.get('title', plan['project_id']))}</h1><pre>{esc(quote['markdown'])}</pre><p>下载原生 720p 素材</p>"
-    page += "".join(cards) + """<script>document.querySelectorAll('button').forEach(b=>b.onclick=async()=>{
-const p=b.previousElementSibling;try{await navigator.clipboard.writeText(p.textContent);b.textContent='已复制'}
-catch{const r=document.createRange();r.selectNodeContents(p);const s=getSelection();s.removeAllRanges();s.addRange(r);
-b.textContent=document.execCommand('copy')?'已复制':'已选中，请复制'}
-})</script></html>"""
+            preview = f'<div class="ref-missing">参考原画待就位：<code>{esc(ref)}</code></div>'
+        if shot["kind"].startswith("flow_") or shot.get("prompt_5block"):
+            compiled_text = compile_veo_prompt(shot, plan["mode"])
+        else:
+            typo = shot.get("typography", {})
+            compiled_text = "\n".join(
+                line for line in (
+                    f"Shot Type: {shot['kind']} (Static 4K / Code Motion Card — do NOT send to video model)",
+                    f"Headline: {typo['headline']}" if typo.get("headline") else "",
+                    f"Subline: {typo['subline']}" if typo.get("subline") else "",
+                    f"Accent Hex: {typo['accent_hex']}" if typo.get("accent_hex") else "",
+                    f"Motion Pack: {plan.get('motion_pack', 'fast_ffmpeg')}",
+                ) if line
+            )
+        compiled = esc(compiled_text)
+        cards.append(
+            f'<article class="shot-card" data-shot-card="{sid}">'
+            f'<div class="shot-head">'
+            f'<div class="shot-title-group"><span class="shot-idx">#{idx:02d}</span><h2>{sid}</h2></div>'
+            f'<div class="shot-chips">'
+            f'<span class="chip chip-kind">{kind}</span>'
+            f'<span class="chip">{dur}</span>'
+            f'<span class="chip">抽卡 {cand}</span>'
+            f'<span class="chip">{tex}</span>'
+            f'<span class="chip chip-res">{res_badge}</span>'
+            f'{lock_badge}'
+            f'</div></div>'
+            f'{preview}'
+            f'<pre class="prompt-code">{compiled}</pre>'
+            f'<div class="shot-actions">'
+            f'<div class="action-left">'
+            f'<button type="button" class="btn btn-copy" data-copy-btn>复制 Prompt</button>'
+            f'<label class="inbox-check"><input type="checkbox" data-done-check> <span>已下载归档</span></label>'
+            f'</div>'
+            f'<div class="drop-target">落盘路径：<code>inbox/{sid}.mp4</code></div>'
+            f'</div></article>'
+        )
+
+    page = f"""<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title} · Flow Video Director 离线导演台</title>
+<style>
+:root, :root[data-theme="dark"] {{
+  color-scheme: dark;
+  --bg: #0B0E14;
+  --surface: #131823;
+  --surface-alt: #1A2232;
+  --code-bg: #090C12;
+  --border: #2B364A;
+  --text: #F1F5F9;
+  --text-sub: #CBD5E1;
+  --text-muted: #94A3B8;
+  --accent: #F59E0B;
+  --accent-ink: #0B0E14;
+  --accent-soft: rgba(245, 158, 11, 0.16);
+  --cyan: #38BDF8;
+  --cyan-soft: rgba(56, 189, 248, 0.15);
+  --ok: #34D399;
+  --ok-soft: rgba(52, 211, 153, 0.16);
+  --warn-bg: #2A1D0B;
+  --warn-border: #D97706;
+  --warn-text: #FEF3C7;
+  --shadow: 0 18px 42px rgba(0, 0, 0, 0.42);
+}}
+:root[data-theme="light"] {{
+  color-scheme: light;
+  --bg: #F4F7FB;
+  --surface: #FFFFFF;
+  --surface-alt: #F1F5F9;
+  --code-bg: #F8FAFC;
+  --border: #CBD5E1;
+  --text: #0F172A;
+  --text-sub: #334155;
+  --text-muted: #475569;
+  --accent: #B45309;
+  --accent-ink: #FFFFFF;
+  --accent-soft: #FEF3C7;
+  --cyan: #0369A1;
+  --cyan-soft: #E0F2FE;
+  --ok: #047857;
+  --ok-soft: #D1FAE5;
+  --warn-bg: #FFFBEB;
+  --warn-border: #D97706;
+  --warn-text: #78350F;
+  --shadow: 0 12px 28px rgba(15, 23, 42, 0.08);
+}}
+* {{ box-sizing: border-box; }}
+body {{
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 15px/1.6 "Segoe UI Variable Text", "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}}
+.wrap {{
+  max-width: 1040px;
+  margin: 0 auto;
+  padding: 28px 20px 56px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}}
+.topbar {{
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 22px 24px;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+}}
+.brand-row {{
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 8px;
+}}
+.brand-badge {{
+  font: 700 12px/1 "Cascadia Code", Consolas, monospace;
+  letter-spacing: 0.1em;
+  color: var(--accent-ink);
+  background: var(--accent);
+  padding: 4px 10px;
+  border-radius: 999px;
+}}
+h1 {{
+  margin: 0;
+  font-size: clamp(20px, 3vw, 28px);
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+}}
+.meta-row {{
+  margin-top: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}}
+.topbar-controls {{
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}}
+.progress-pill {{
+  font: 600 13px/1 "Cascadia Code", Consolas, monospace;
+  color: var(--cyan);
+  background: var(--cyan-soft);
+  border: 1px solid var(--border);
+  padding: 8px 12px;
+  border-radius: 10px;
+}}
+.redline-banner {{
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  border-left: 5px solid var(--warn-border);
+  color: var(--warn-text);
+  border-radius: 12px;
+  padding: 13px 18px;
+  font-weight: 600;
+}}
+.quote-panel {{
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 20px 22px;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}}
+.kpi-grid {{
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 12px;
+}}
+.kpi-card {{
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 14px 16px;
+}}
+.kpi-label {{
+  display: block;
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-bottom: 4px;
+}}
+.kpi-value {{
+  font: 800 20px/1.2 "Cascadia Code", Consolas, monospace;
+  color: var(--text);
+}}
+.status-ok {{ color: var(--ok); }}
+.status-warn {{ color: var(--accent); }}
+.status-pending {{ color: var(--cyan); }}
+.quote-markdown {{
+  margin: 0;
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  color: var(--text-sub);
+  font: 13px/1.55 "Cascadia Code", Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-x: auto;
+}}
+.shots-list {{
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}}
+.shot-card {{
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 20px 22px;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  transition: border-color 0.15s ease;
+}}
+.shot-card.is-done {{
+  border-color: var(--ok);
+}}
+.shot-head {{
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}}
+.shot-title-group {{
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}}
+.shot-idx {{
+  font: 700 12px/1 "Cascadia Code", Consolas, monospace;
+  color: var(--accent-ink);
+  background: var(--accent);
+  padding: 5px 9px;
+  border-radius: 8px;
+}}
+.shot-head h2 {{
+  margin: 0;
+  font-size: 18px;
+}}
+.shot-chips {{
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}}
+.chip {{
+  font: 600 12px/1.2 "Cascadia Code", Consolas, monospace;
+  color: var(--text-sub);
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  padding: 4px 9px;
+  border-radius: 999px;
+}}
+.chip-kind {{
+  color: var(--cyan);
+  background: var(--cyan-soft);
+}}
+.chip-res {{
+  color: var(--ok);
+  background: var(--ok-soft);
+}}
+.chip-lock {{
+  color: var(--warn-text);
+  background: var(--warn-bg);
+  border-color: var(--warn-border);
+}}
+.ref-figure {{
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 12px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}}
+.ref-figure img {{
+  display: block;
+  max-width: 140px;
+  max-height: 110px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+}}
+.ref-figure figcaption {{
+  font-size: 13px;
+  color: var(--text-muted);
+}}
+.ref-missing {{
+  font-size: 13px;
+  color: var(--text-muted);
+  background: var(--surface-alt);
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  padding: 9px 12px;
+}}
+.prompt-code {{
+  margin: 0;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font: 13.5px/1.65 "Cascadia Code", Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}}
+.shot-actions {{
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}}
+.action-left {{
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}}
+.btn {{
+  font: 700 13.5px/1 inherit;
+  cursor: pointer;
+  border-radius: 10px;
+  padding: 10px 16px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--text);
+}}
+.btn:focus-visible {{
+  outline: 2px solid var(--cyan);
+  outline-offset: 2px;
+}}
+.btn-copy {{
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+}}
+.btn-copy.is-copied {{
+  background: var(--ok);
+  color: #06281E;
+  border-color: var(--ok);
+}}
+.inbox-check {{
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13.5px;
+  color: var(--text-sub);
+  cursor: pointer;
+  user-select: none;
+}}
+.drop-target {{
+  font-size: 13px;
+  color: var(--text-muted);
+}}
+code {{
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 0.92em;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  padding: 2px 6px;
+  border-radius: 6px;
+  color: var(--text);
+}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="topbar">
+    <div>
+      <div class="brand-row">
+        <span class="brand-badge">FLOW VIDEO DIRECTOR</span>
+        <span class="chip">{mode}</span>
+        <span class="chip">{provider}</span>
+      </div>
+      <h1>{title}</h1>
+      <div class="meta-row">
+        <span class="chip">ID: {esc(plan['project_id'])}</span>
+        <span class="chip">比例 {aspect}</span>
+        <span class="chip">{fps} fps</span>
+        <span class="chip">目标 {res}</span>
+        <span class="chip">共 {total_shots} 镜</span>
+      </div>
+    </div>
+    <div class="topbar-controls">
+      <span class="progress-pill" id="copy-progress">已复制 0 / {total_shots}</span>
+      <button type="button" class="btn" id="theme-toggle" aria-label="切换浅色或深色主题">切换浅色主题</button>
+    </div>
+  </header>
+
+  <section class="redline-banner" role="alert">
+    合规红线提醒：请仅在官方 flow.google.com 手动登录后下载原生 720p 素材（严禁云端 1080p 超分导出，严禁使用无头逆向爬虫工具），下载后按每张分镜卡标注的文件名落盘至 inbox/ 目录。
+  </section>
+
+  <section class="quote-panel" aria-label="Gate 0 报价摘要">
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <span class="kpi-label">预计总 Flow 积分</span>
+        <strong class="kpi-value">{quote['total_flow_credits']} Flow</strong>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">占月度积分池比例</span>
+        <strong class="kpi-value">{esc(pool_pct)}</strong>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">官方按量 API 预估</span>
+        <strong class="kpi-value">{esc(api_est)}</strong>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Gate 0 审批状态</span>
+        <strong class="kpi-value {status_cls}">{status_label}</strong>
+      </div>
+    </div>
+    <pre class="quote-markdown">{esc(quote['markdown'])}</pre>
+  </section>
+
+  <main class="shots-list">
+    {"".join(cards)}
+  </main>
+</div>
+<script>
+(function () {{
+  "use strict";
+  var root = document.documentElement;
+  var toggleBtn = document.getElementById("theme-toggle");
+  var progressEl = document.getElementById("copy-progress");
+  var cards = Array.prototype.slice.call(document.querySelectorAll("[data-shot-card]"));
+  var copiedSet = new Set();
+
+  function applyTheme(mode) {{
+    var theme = mode === "light" ? "light" : "dark";
+    root.setAttribute("data-theme", theme);
+    if (toggleBtn) {{
+      toggleBtn.textContent = theme === "dark" ? "切换浅色主题" : "切换深色主题";
+    }}
+    return theme;
+  }}
+
+  window.__setTheme = applyTheme;
+
+  var params = new URLSearchParams(window.location.search);
+  var preferredLight = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches;
+  var initTheme = params.get("theme") || (preferredLight ? "light" : "dark");
+  applyTheme(initTheme);
+
+  if (toggleBtn) {{
+    toggleBtn.addEventListener("click", function () {{
+      var next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
+      applyTheme(next);
+    }});
+  }}
+
+  function updateProgress() {{
+    if (progressEl) {{
+      progressEl.textContent = "已复制 " + copiedSet.size + " / " + cards.length;
+    }}
+  }}
+
+  cards.forEach(function (card) {{
+    var sid = card.getAttribute("data-shot-card");
+    var btn = card.querySelector("[data-copy-btn]");
+    var pre = card.querySelector(".prompt-code");
+    var chk = card.querySelector("[data-done-check]");
+    if (chk) {{
+      chk.addEventListener("change", function () {{
+        card.classList.toggle("is-done", chk.checked);
+      }});
+    }}
+    if (btn && pre) {{
+      btn.addEventListener("click", async function () {{
+        var ok = false;
+        try {{
+          await navigator.clipboard.writeText(pre.textContent);
+          ok = true;
+        }} catch (_err) {{
+          var range = document.createRange();
+          range.selectNodeContents(pre);
+          var sel = window.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(range);
+          ok = Boolean(document.execCommand && document.execCommand("copy"));
+        }}
+        btn.textContent = ok ? "已复制 ✓" : "已选中，请按 Ctrl+C";
+        btn.classList.toggle("is-copied", ok);
+        copiedSet.add(sid);
+        updateProgress();
+      }});
+    }}
+  }});
+}})();
+</script>
+</body>
+</html>"""
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(page, encoding="utf-8")
     return dest

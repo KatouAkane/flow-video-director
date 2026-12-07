@@ -50,7 +50,7 @@ def build_upscale_command(input_path, output, mode="tvc_trailer", preview=False,
     dest = str(output_path(output))
     if preview:
         size = {"9:16":"2160:3840", "16:9":"3840:2160", "1:1":"2160:2160"}[aspect_ratio]
-        return [resolve_tool("ffmpeg"), "-i", str(input_path), "-t", "2", "-vf",
+        return [resolve_tool("ffmpeg"), "-y", "-i", str(input_path), "-t", "2", "-vf",
                 f"scale={size}:flags=lanczos,cas=0.4", dest]
     model = "realesr-animevideov3" if mode == "live_wallpaper" else "realesrgan-x4plus"
     return [resolve_tool("realesrgan-ncnn-vulkan"), "-i", str(input_path), "-o", dest,
@@ -71,7 +71,7 @@ def build_ffmpeg_assemble_command(input_path, out_mp4, audio_path=None, prefer_n
                                   fps=None, mix_original=False):
     ffmpeg = resolve_tool("ffmpeg")
     dest = str(output_path(out_mp4))
-    cmd = [ffmpeg]
+    cmd = [ffmpeg, "-y"]
     if str(input_path).lower().endswith(".ffconcat"):
         cmd += ["-f", "concat", "-safe", "0"]
     cmd += ["-i", str(input_path)]
@@ -102,7 +102,7 @@ def build_making_of_command(before_media, after_media, out_mp4, aspect_ratio="16
     layout = "vstack" if vertical else "hstack"
     streams.append(f"[v0][v1]{layout}=shortest=1[v]")
     still = Path(before_media).suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}
-    return [resolve_tool("ffmpeg"), *(["-loop", "1"] if still else []), "-i", str(before_media),
+    return [resolve_tool("ffmpeg"), "-y", *(["-loop", "1"] if still else []), "-i", str(before_media),
             "-i", str(after_media), "-filter_complex", ";".join(streams), "-map", "[v]", "-map",
             "1:a?", "-pix_fmt", "yuv420p", "-c:v", "libx264", str(output_path(out_mp4))]
 

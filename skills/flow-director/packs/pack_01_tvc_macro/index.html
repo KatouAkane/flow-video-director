@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pack 01 · Obsidian Macro Fluid TVC</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body data-aspect="9:16" data-render="0" data-guide="1">
+  <main class="studio-shell">
+    <div id="stage" class="stage" aria-label="Obsidian Macro Fluid Motion Stage">
+      <!-- Matte Obsidian Backdrop & Rim Glows -->
+      <div class="bg-base"></div>
+      <div class="bg-grid" id="bg-grid"></div>
+      <div class="rim-glow rim-glow-top" id="rim-top"></div>
+      <div class="rim-glow rim-glow-bottom" id="rim-bottom"></div>
+
+      <!-- Subtle Inline SVG Micro-Grain (Zero External Assets) -->
+      <svg class="grain-overlay" viewBox="0 0 200 200" preserveAspectRatio="none" aria-hidden="true">
+        <filter id="obsidianNoise">
+          <feTurbulence type="fractalNoise" baseFrequency="0.85" numOctaves="2" stitchTiles="stitch" />
+          <feColorMatrix type="saturate" values="0" />
+        </filter>
+        <rect width="200" height="200" filter="url(#obsidianNoise)" opacity="0.045" />
+      </svg>
+
+      <!-- TOP 26% SAFE TYPOGRAPHY ZONE -->
+      <header class="safe-top-zone" id="safe-top-zone">
+        <div class="eyebrow-row" id="eyebrow-row">
+          <span class="eyebrow-dot" id="eyebrow-dot"></span>
+          <span class="eyebrow-text" id="eyebrow-text">COMMERCIAL MACRO · 50FPS</span>
+        </div>
+        <div class="title-mask">
+          <h1 class="headline" id="headline">拒绝死锁 · 零塑料感积木画布</h1>
+        </div>
+        <div class="subline-wrap" id="subline-wrap">
+          <span class="accent-rule" id="accent-rule"></span>
+          <p class="subline" id="subline">Comfy Scratch Studio v0.2</p>
+        </div>
+      </header>
+
+      <!-- Preview-Only 26% Safe Zone Guide (Hidden in Render Mode) -->
+      <div class="safe-guide" id="safe-guide" aria-hidden="true">
+        <span class="safe-guide-tag">TOP 26% SAFE TYPOGRAPHY ZONE</span>
+      </div>
+
+      <!-- MIDDLE MACRO FLUID & ANODIZED BLOCK STAGE -->
+      <section class="macro-chamber" id="macro-chamber" aria-hidden="true">
+        <!-- Precision Machined Obsidian Anodized Slabs -->
+        <div class="anodized-stack" id="anodized-stack">
+          <div class="slab slab-back" id="slab-back">
+            <span class="slab-spec">BLOCK 01 // ANODIZED</span>
+          </div>
+          <div class="slab slab-mid" id="slab-mid">
+            <span class="slab-spec">VAE TILED · 512 / 64</span>
+          </div>
+          <div class="slab slab-front" id="slab-front">
+            <div class="slab-front-head">
+              <span class="slab-spec">LOCKED MACRO RAIL</span>
+              <span class="slab-dot"></span>
+            </div>
+            <div class="slab-meter">
+              <div class="slab-meter-fill" id="slab-meter-fill"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Deterministic Molten Amber Fluid Ribbon (Inline SVG) -->
+        <svg class="fluid-svg" id="fluid-svg" viewBox="0 0 600 620" preserveAspectRatio="xMidYMid slice">
+          <defs>
+            <linearGradient id="amberRibbonGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#FEF3C7" />
+              <stop offset="28%" stop-color="#FBBF24" />
+              <stop offset="65%" stop-color="#F59E0B" />
+              <stop offset="100%" stop-color="#92400E" />
+            </linearGradient>
+            <linearGradient id="amberSpecGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+              <stop offset="0%" stop-color="rgba(255,251,235,0)" />
+              <stop offset="48%" stop-color="rgba(255,251,235,0.95)" />
+              <stop offset="100%" stop-color="rgba(255,251,235,0)" />
+            </linearGradient>
+            <filter id="amberGlow" x="-20%" y="-20%" width="140%" height="140%">
+              <feGaussianBlur stdDeviation="8" result="blur" />
+              <feMerge>
+                <feMergeNode in="blur" />
+                <feMergeNode in="SourceGraphic" />
+              </feMerge>
+            </filter>
+          </defs>
+          <path id="fluid-ribbon-halo" d="" fill="none" stroke="url(#amberRibbonGrad)" stroke-width="26" stroke-linecap="round" opacity="0.28" filter="url(#amberGlow)" />
+          <path id="fluid-ribbon-core" d="" fill="none" stroke="url(#amberRibbonGrad)" stroke-width="11" stroke-linecap="round" />
+          <path id="fluid-ribbon-spec" d="" fill="none" stroke="url(#amberSpecGrad)" stroke-width="3.2" stroke-linecap="round" />
+          <circle id="drop-1" cx="180" cy="300" r="6" fill="#FDE68A" opacity="0.85" />
+          <circle id="drop-2" cx="420" cy="240" r="4.5" fill="#F59E0B" opacity="0.8" />
+          <circle id="drop-3" cx="310" cy="400" r="3.5" fill="#FEF3C7" opacity="0.75" />
+        </svg>
+
+        <!-- 45-deg Warm Amber Specular Sweep -->
+        <div class="amber-sweep" id="amber-sweep"></div>
+
+        <!-- Subtle Studio Reticle Corners & Timecode -->
+        <div class="lens-hud" id="lens-hud">
+          <span class="hud-chip">1000FPS · MACRO f/2.8</span>
+          <span class="hud-chip hud-tc" id="stage-tc">TC 00:00:00:00</span>
+        </div>
+      </section>
+
+      <!-- SCENE 3: FINAL COMMERCIAL KV LOCKUP -->
+      <section class="kv-lockup" id="kv-lockup" aria-label="Commercial KV Lockup">
+        <div class="kv-emblem-wrap" id="kv-emblem-wrap">
+          <svg class="kv-emblem" viewBox="0 0 120 120" aria-hidden="true">
+            <rect x="14" y="14" width="92" height="92" rx="22" fill="#11151E" stroke="rgba(245,158,11,0.38)" stroke-width="2" />
+            <path id="kv-crest-outer" d="M60 26 L92 60 L60 94 L28 60 Z" fill="none" stroke="#F59E0B" stroke-width="3.2" stroke-linejoin="round" />
+            <path id="kv-crest-inner" d="M60 41 L77 60 L60 79 L43 60 Z" fill="rgba(245,158,11,0.18)" stroke="#FDE68A" stroke-width="2" stroke-linejoin="round" />
+            <circle cx="60" cy="60" r="5" fill="#FEF3C7" />
+          </svg>
+        </div>
+        <p class="kv-tagline" id="kv-tagline">ZERO DEADLOCK · RTX 5070 NVENC</p>
+        <h2 class="kv-headline" id="kv-headline">拒绝死锁 · 零塑料感积木画布</h2>
+        <div class="kv-divider-track">
+          <div class="kv-divider-bar" id="kv-divider-bar"></div>
+        </div>
+        <p class="kv-subline" id="kv-subline">Comfy Scratch Studio v0.2</p>
+        <div class="kv-badge" id="kv-badge">MIT OPEN SOURCE EDITION</div>
+        <div class="kv-sheen" id="kv-sheen"></div>
+      </section>
+
+      <!-- Clean Vignette -->
+      <div class="stage-vignette"></div>
+    </div>
+
+    <!-- Interactive Studio Preview Dock (Hidden when render=1) -->
+    <aside class="preview-dock" id="preview-dock" aria-label="Timeline Preview Controls">
+      <div class="dock-row">
+        <button type="button" id="btn-play" class="dock-btn dock-btn-primary">▶ 预览</button>
+        <input type="range" id="frame-slider" min="0" max="400" value="0" step="1" aria-label="Frame Scrubber">
+        <code id="dock-readout" class="dock-readout">F 000/400 · 0.00s · hook_title</code>
+      </div>
+      <div class="dock-row dock-row-secondary">
+        <div class="dock-group">
+          <button type="button" class="dock-pill" data-scene-frame="45">1. Hook Title</button>
+          <button type="button" class="dock-pill" data-scene-frame="185">2. Macro Sweep</button>
+          <button type="button" class="dock-pill" data-scene-frame="330">3. KV Lockup</button>
+        </div>
+        <div class="dock-group">
+          <button type="button" class="dock-pill" data-aspect-btn="9:16">9:16</button>
+          <button type="button" class="dock-pill" data-aspect-btn="16:9">16:9</button>
+          <button type="button" class="dock-pill" data-aspect-btn="1:1">1:1</button>
+          <button type="button" class="dock-pill" id="btn-guide">26% 安全线</button>
+          <button type="button" class="dock-pill" id="btn-render">纯净渲染态</button>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <script src="./motion.js"></script>
+</body>
+</html>

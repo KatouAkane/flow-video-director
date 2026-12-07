@@ -21,7 +21,19 @@ def decide_compute_route(total_frames, estimated_vram_gb=2.2, requested_target="
     return dict(target=target, reason=reason)
 
 
-RUNNER = '''from google.colab import runtime
+RUNNER = '''def _load_colab_runtime():
+    try:
+        from google.colab import runtime as colab_runtime
+        return colab_runtime
+    except ImportError as exc:
+        raise ImportError(
+            "colab_runner.py requires Google Colab runtime (`google.colab.runtime`) "
+            "to guarantee automatic GPU release via runtime.unassign(). "
+            "Run this bundle inside Google Colab (e.g. google-colab-cli / colab-mcp) instead of bare local Python."
+        ) from exc
+
+
+runtime = _load_colab_runtime()
 
 try:
     import json

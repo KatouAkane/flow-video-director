@@ -1,0 +1,33 @@
+{
+  "pack_id": "pack_01_tvc_macro",
+  "name": "Obsidian Macro Fluid Commercial Title Card",
+  "display_name_zh": "黑曜石微距流体商业字卡模板",
+  "version": "0.1.0",
+  "license": "MIT",
+  "entry": "index.html",
+  "default_fps": 50,
+  "duration_sec": 8.0,
+  "default_aspect_ratio": "9:16",
+  "supported_aspect_ratios": ["9:16", "16:9", "1:1"],
+  "external_network_dependencies": false,
+  "deterministic_api": {
+    "seek": "window.__seekFrame(frame, fps)",
+    "configure": "window.__configure(config)",
+    "render_mode": "window.__setRenderMode(enabled)",
+    "meta": "window.__getTimelineMeta()"
+  },
+  "scenes": [
+    { "id": "hook_title", "label": "Hook Title", "start_sec": 0.0, "end_sec": 2.2 },
+    { "id": "macro_sweep", "label": "Macro Sheen Sweep", "start_sec": 2.2, "end_sec": 5.2 },
+    { "id": "kv_lockup", "label": "KV Final Lockup", "start_sec": 5.2, "end_sec": 8.0 }
+  ],
+  "defaults": {
+    "eyebrow": "COMMERCIAL MACRO · 50FPS",
+    "headline": "拒绝死锁 · 零塑料感积木画布",
+    "subline": "Comfy Scratch Studio v0.2",
+    "kvTagline": "ZERO DEADLOCK · RTX 5070 NVENC",
+    "kvBadge": "MIT OPEN SOURCE EDITION",
+    "accentHex": "#F59E0B",
+    "aspectRatio": "9:16"
+  }
+}

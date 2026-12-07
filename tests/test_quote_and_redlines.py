@@ -1,4 +1,5 @@
 import copy
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -54,6 +55,20 @@ class QuoteTests(unittest.TestCase):
         p["shots"][0].update(kind="static_4k_brand", image_model="nano_banana_2")
         p["provider"] = "flow_inbox"
         self.assertEqual(estimate_quote(p)["total_flow_credits"], 6)
+
+    def test_schema_sync_optional_fields(self):
+        schema = json.loads((ROOT / "schemas/project_plan.schema.json").read_text(encoding="utf-8"))
+        self.assertEqual(schema["properties"]["quote_budget"]["properties"]["double_confirmed"]["type"], "boolean")
+        self.assertEqual(
+            schema["properties"]["shots"]["items"]["properties"]["image_model"]["enum"],
+            ["local", "nano_banana_2"],
+        )
+        p = example()
+        p["quote_budget"]["double_confirmed"] = "yes"
+        p["shots"][0]["image_model"] = "invalid_model"
+        errors = validate_project_plan(p)
+        self.assertTrue(any("double_confirmed" in e for e in errors))
+        self.assertTrue(any("image_model" in e for e in errors))
 
     def test_invalid_enum_and_structure(self):
         p = example()

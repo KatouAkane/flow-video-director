@@ -42,6 +42,16 @@ class HardwareTests(unittest.TestCase):
                     runpy.run_path(str(runner))
             self.assertEqual(colab.runtime.unassign.call_count, 2)
 
+    def test_runner_non_colab_diagnostic(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp)/"should_not_run.txt"
+            spec = {"command": [sys.executable, "-c", f"from pathlib import Path; Path({str(marker)!r}).write_text('ran')"]}
+            runner = Path(generate_colab_job_bundle(spec, tmp)["runner"])
+            with patch.dict(sys.modules, {"google.colab": None}):
+                with self.assertRaisesRegex(ImportError, r"google\.colab\.runtime.*runtime\.unassign\(\)"):
+                    runpy.run_path(str(runner))
+            self.assertFalse(marker.exists())
+
     def test_resolver_precedence(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -62,6 +72,8 @@ class HardwareTests(unittest.TestCase):
             self.assertEqual(cmd[cmd.index("-t"):cmd.index("-t")+4], ["-t","256","-s","4"])
             self.assertIn("realesr-animevideov3", cmd)
             preview = fa.build_upscale_command("in", Path(tmp)/"preview.mp4", preview=True, aspect_ratio="9:16")
+            self.assertIn("-y", preview)
+            self.assertLess(preview.index("-y"), preview.index("-i"))
             self.assertIn("scale=2160:3840:flags=lanczos,cas=0.4", preview)
             self.assertEqual(preview[preview.index("-t")+1], "2")
 
@@ -72,9 +84,13 @@ class HardwareTests(unittest.TestCase):
             for status, expected in ((0,"hevc_nvenc"), (1,"libx264")):
                 with patch.object(fa.subprocess, "run", return_value=Mock(returncode=status)):
                     command = fa.build_ffmpeg_assemble_command("in", dest, "music.wav", hevc=True)
+                    self.assertIn("-y", command)
+                    self.assertLess(command.index("-y"), command.index("-i"))
                     self.assertIn(expected, command)
                     self.assertIn("loudnorm=I=-14:TP=-1.5:LRA=11", command)
             cmd = fa.build_making_of_command("frame.png", "after.mp4", dest, "9:16")
+            self.assertIn("-y", cmd)
+            self.assertLess(cmd.index("-y"), cmd.index("-i"))
             self.assertIn("vstack=shortest=1", cmd[cmd.index("-filter_complex")+1])
             self.assertEqual(cmd[cmd.index("-filter_complex")+1].count("fps=50"), 2)
             self.assertIn("-loop", cmd)

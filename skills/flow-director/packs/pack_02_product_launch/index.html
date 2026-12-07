@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pack 02 · Open-Source & Desktop Launch Trailer</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body data-aspect="16:9" data-render="0">
+  <main class="studio-shell">
+    <div id="stage" class="stage" aria-label="Product Launch Motion Stage">
+      <!-- Atmospheric Dark Canvas -->
+      <div class="canvas-bg"></div>
+      <div class="canvas-grid" id="canvas-grid"></div>
+      <div class="orb orb-cyan" id="orb-cyan"></div>
+      <div class="orb orb-amber" id="orb-amber"></div>
+
+      <!-- SCENE 1 & 2: HERO GLASSMORPHIC UI FRAME + FEATURE BADGES -->
+      <section class="scene scene-hero" id="scene-hero">
+        <header class="hero-copy" id="hero-copy">
+          <div class="launch-pill" id="launch-pill">
+            <span class="pill-dot"></span>
+            <span id="badge-text">OPEN SOURCE · MIT LICENSE · v0.1.0</span>
+          </div>
+          <h1 class="hero-title" id="hero-title">Flow Video Director</h1>
+          <p class="hero-subline" id="hero-subline">零封号商业大片 × 4K 无缝动态壁纸全链路导演引擎</p>
+        </header>
+
+        <div class="hero-body">
+          <!-- Dark Glassmorphic Desktop App Frame -->
+          <div class="glass-window" id="glass-window">
+            <div class="window-chrome">
+              <div class="chrome-dots" aria-hidden="true">
+                <span class="dot dot-r"></span>
+                <span class="dot dot-y"></span>
+                <span class="dot dot-g"></span>
+              </div>
+              <span class="window-title">Flow Video Director — Studio Pipeline</span>
+              <span class="window-status">NVENC READY</span>
+            </div>
+            <div class="window-content">
+              <aside class="win-sidebar">
+                <div class="win-nav-item is-on"><span class="nav-idx">G0</span><span>Quote Gate</span></div>
+                <div class="win-nav-item is-on"><span class="nav-idx">G1</span><span>Dark Matte</span></div>
+                <div class="win-nav-item is-active"><span class="nav-idx">G2</span><span>Frame QA</span></div>
+                <div class="win-nav-item"><span class="nav-idx">G3</span><span>Clean Patch</span></div>
+              </aside>
+              <div class="win-main">
+                <div class="win-kpis">
+                  <div class="win-kpi">
+                    <span class="kpi-label">OUTPUT</span>
+                    <strong class="kpi-val" id="metric-fps">4K 60fps</strong>
+                  </div>
+                  <div class="win-kpi">
+                    <span class="kpi-label">PATCH MAE</span>
+                    <strong class="kpi-val kpi-amber" id="metric-mae">0.08</strong>
+                  </div>
+                  <div class="win-kpi">
+                    <span class="kpi-label">LICENSE</span>
+                    <strong class="kpi-val kpi-cyan" id="metric-mit">100% MIT</strong>
+                  </div>
+                </div>
+                <div class="win-timeline">
+                  <div class="tl-row">
+                    <span class="tl-label">V1 · FLOW 720p</span>
+                    <div class="tl-bar-track"><div class="tl-bar tl-bar-cyan" id="tl-bar-1"></div></div>
+                  </div>
+                  <div class="tl-row">
+                    <span class="tl-label">V2 · 4K PATCH</span>
+                    <div class="tl-bar-track"><div class="tl-bar tl-bar-amber" id="tl-bar-2"></div></div>
+                  </div>
+                  <div class="tl-row">
+                    <span class="tl-label">A1 · -14 LUFS</span>
+                    <div class="tl-bar-track"><div class="tl-bar tl-bar-emerald" id="tl-bar-3"></div></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="window-sheen" id="window-sheen"></div>
+          </div>
+
+          <!-- High-Contrast Selling-Point Badges (Scene 2) -->
+          <div class="badge-grid" id="badge-grid">
+            <article class="sell-badge" id="sell-badge-0">
+              <span class="sell-tag">GATE 0</span>
+              <h3 class="sell-title">事前积分报价熔断</h3>
+              <p class="sell-desc">&gt;200 积分强制二次确认 · 零静默扣费</p>
+            </article>
+            <article class="sell-badge" id="sell-badge-1">
+              <span class="sell-tag sell-tag-amber">GATE 3</span>
+              <h3 class="sell-title">Clean Base Patch</h3>
+              <p class="sell-desc">环带线性亮度对齐 + 升余弦羽化无损去水印</p>
+            </article>
+            <article class="sell-badge" id="sell-badge-2">
+              <span class="sell-tag">HARDWARE</span>
+              <h3 class="sell-title">RTX 5070 · -t 256</h3>
+              <p class="sell-desc">8GB 显存分块防溢出 · NVENC 硬编极速直出</p>
+            </article>
+            <article class="sell-badge" id="sell-badge-3">
+              <span class="sell-tag sell-tag-amber">ECOSYSTEM</span>
+              <h3 class="sell-title">双生态松耦合联动</h3>
+              <p class="sell-desc">音愿工坊 BPM 卡点 · 潮路文库锁脸直通壁纸</p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- SCENE 3: 3-STEP FEATURE CARDS -->
+      <section class="scene scene-steps" id="scene-steps" aria-label="Three Step Feature Pipeline">
+        <div class="steps-head" id="steps-head">
+          <span class="steps-eyebrow">END-TO-END DETERMINISTIC PIPELINE</span>
+          <h2 class="steps-title">三步直出商业级 4K 成品</h2>
+        </div>
+
+        <div class="steps-rail-wrap">
+          <div class="steps-connector-track" aria-hidden="true">
+            <div class="steps-connector-beam" id="steps-beam"></div>
+          </div>
+          <div class="steps-grid">
+            <article class="step-card" id="step-card-0">
+              <div class="step-num">01</div>
+              <h3 class="step-name">报价熔断与红线拦截</h3>
+              <p class="step-desc">静态封杀逆向爬虫与云端 1080p 超分，一键输出亮/暗双模离线导演台。</p>
+              <code class="step-cmd">director_cli.py quote</code>
+            </article>
+            <article class="step-card" id="step-card-1">
+              <div class="step-num">02</div>
+              <h3 class="step-name">原生 720p 质检与去水印</h3>
+              <p class="step-desc">相邻帧位移抓隐性跳帧、12 帧接触表 0 积分截尾、原画角无损去水印。</p>
+              <code class="step-cmd">director_cli.py clean-patch</code>
+            </article>
+            <article class="step-card" id="step-card-2">
+              <div class="step-num">03</div>
+              <h3 class="step-name">4K 硬编与一鱼两吃交付</h3>
+              <p class="step-desc">5070 NVENC 压制 -14 LUFS 成片，同步导出分屏幕后花絮与剪映草稿。</p>
+              <code class="step-cmd">director_cli.py assemble</code>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- SCENE 4: GITHUB LAUNCH OUTRO -->
+      <section class="scene scene-outro" id="scene-outro" aria-label="GitHub Launch Outro">
+        <div class="github-card" id="github-card">
+          <div class="gh-header">
+            <div class="gh-icon-box" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="32" height="32" fill="currentColor">
+                <path d="M12 2C6.48 2 2 6.58 2 12.22c0 4.52 2.87 8.35 6.84 9.7.5.1.68-.22.68-.49 0-.24-.01-1.05-.01-1.9-2.78.62-3.37-1.21-3.37-1.21-.45-1.18-1.11-1.49-1.11-1.49-.91-.64.07-.63.07-.63 1 .07 1.53 1.05 1.53 1.05.9 1.57 2.36 1.12 2.94.86.09-.67.35-1.12.63-1.38-2.22-.26-4.56-1.14-4.56-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.31.1-2.73 0 0 .84-.27 2.75 1.05a9.35 9.35 0 0 1 5 0c1.91-1.32 2.75-1.05 2.75-1.05.55 1.42.2 2.47.1 2.73.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.6.69.49A10.22 10.22 0 0 0 22 12.22C22 6.58 17.52 2 12 2Z" />
+              </svg>
+            </div>
+            <div class="gh-meta">
+              <span class="gh-eyebrow">GITHUB OPEN SOURCE RELEASE</span>
+              <h2 class="gh-repo" id="gh-repo">flow-video-director</h2>
+            </div>
+            <span class="gh-version" id="gh-version">v0.1.0</span>
+          </div>
+
+          <p class="gh-summary" id="gh-summary">零封号商业大片 × 4K 无缝动态壁纸全链路导演引擎</p>
+
+          <div class="gh-badges">
+            <span class="gh-pill gh-pill-cyan">MIT Clean-Room</span>
+            <span class="gh-pill gh-pill-amber">RTX 5070 NVENC</span>
+            <span class="gh-pill">Zero External CDN</span>
+            <span class="gh-pill">50/60fps Frame Lock</span>
+          </div>
+
+          <div class="gh-cli-bar">
+            <span class="cli-prompt">$</span>
+            <code class="cli-cmd" id="gh-cmd">.\sync-plugin.ps1; python -m unittest discover -s tests</code>
+          </div>
+          <div class="outro-sheen" id="outro-sheen"></div>
+        </div>
+      </section>
+
+      <!-- Subtle Stage Corner Frame TC -->
+      <div class="stage-footer">
+        <span class="sf-chip">PACK 02 · PRODUCT LAUNCH</span>
+        <span class="sf-chip sf-tc" id="stage-tc">00:00:00:00 · 60FPS</span>
+      </div>
+    </div>
+
+    <!-- Interactive Studio Preview Dock (Hidden when render=1) -->
+    <aside class="preview-dock" id="preview-dock" aria-label="Timeline Preview Controls">
+      <div class="dock-row">
+        <button type="button" id="btn-play" class="dock-btn dock-btn-primary">▶ 预览</button>
+        <input type="range" id="frame-slider" min="0" max="600" value="0" step="1" aria-label="Frame Scrubber">
+        <code id="dock-readout" class="dock-readout">F 000/600 · 0.00s · hero_frame</code>
+      </div>
+      <div class="dock-row dock-row-secondary">
+        <div class="dock-group">
+          <button type="button" class="dock-pill" data-scene-frame="75">1. Glass UI</button>
+          <button type="button" class="dock-pill" data-scene-frame="240">2. Badges</button>
+          <button type="button" class="dock-pill" data-scene-frame="395">3. Steps</button>
+          <button type="button" class="dock-pill" data-scene-frame="535">4. GitHub Outro</button>
+        </div>
+        <div class="dock-group">
+          <button type="button" class="dock-pill" data-aspect-btn="16:9">16:9</button>
+          <button type="button" class="dock-pill" data-aspect-btn="9:16">9:16</button>
+          <button type="button" class="dock-pill" data-aspect-btn="1:1">1:1</button>
+          <button type="button" class="dock-pill" id="btn-render">纯净渲染态</button>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <script src="./motion.js"></script>
+</body>
+</html>
