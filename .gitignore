@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tools/
+tmp/
+_scratch/
+*.mp4
+*.mov
+*.mkv
+*.wav
+*.DS_Store
+Thumbs.db
+node_modules/

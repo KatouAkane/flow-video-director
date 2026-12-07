@@ -1,0 +1,57 @@
+{
+  "project_id": "demo_comfy_scratch_tvc",
+  "title": "Comfy Scratch v0.2 首发 22s 商业质感宣传片",
+  "mode": "tvc_trailer",
+  "provider": "flow_browser",
+  "compute_target": "auto",
+  "aspect_ratio": "9:16",
+  "fps": 50,
+  "target_resolution": "1080p",
+  "making_of": true,
+  "export_jianying_draft": true,
+  "motion_pack": "pack_01_tvc_macro",
+  "quote_budget": {
+    "monthly_pool_credits": 1000,
+    "single_run_confirm_threshold": 200,
+    "approved_by_user": true
+  },
+  "shots": [
+    {
+      "shot_id": "S01_hook",
+      "kind": "static_4k_brand",
+      "duration_sec": 2.0,
+      "texture_class": "ui_showcase",
+      "typography": {
+        "headline": "拒绝死锁 · 零塑料感积木画布",
+        "subline": "Comfy Scratch Studio v0.2",
+        "accent_hex": "#F59E0B"
+      }
+    },
+    {
+      "shot_id": "S02_amber_flow",
+      "kind": "flow_macro_video",
+      "duration_sec": 2.0,
+      "candidates_multiplier": 1,
+      "texture_class": "thin_liquid",
+      "native_download_res": "720p",
+      "prompt_5block": {
+        "framing_and_light": "Commercial 1000fps macro slow-motion shot, 9:16 vertical. Matte obsidian slate backdrop with 45-degree warm rim light, clean uncluttered top 26% for typography.",
+        "subject_and_texture": "Translucent molten amber liquid glass ribbon colliding with precision dark anodized aluminum blocks.",
+        "single_continuous_action": "One crisp upward wave crest snapping cleanly into geometric alignment under real gravity.",
+        "hard_negatives": "ZERO hands, ZERO bare skin, ZERO bottles, ZERO text, ZERO watermarks.",
+        "audio_foley_suffix": "Pure close-up dry ASMR foley ONLY: crisp liquid wave and subtle metallic click, strictly NO background music, NO piano, NO voices."
+      }
+    },
+    {
+      "shot_id": "S03_kv_outro",
+      "kind": "code_motion_card",
+      "duration_sec": 4.0,
+      "texture_class": "ui_showcase",
+      "typography": {
+        "headline": "MIT Open Source · GitHub 首发",
+        "subline": "一键编译防死锁工作流",
+        "accent_hex": "#38BDF8"
+      }
+    }
+  ]
+}

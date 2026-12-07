@@ -1,0 +1,38 @@
+{
+  "project_id": "demo_silver_butterfly_wallpaper",
+  "title": "银发蝶影 4K 零漂移无缝循环动态壁纸",
+  "mode": "live_wallpaper",
+  "provider": "flow_browser",
+  "compute_target": "local_5070",
+  "aspect_ratio": "16:9",
+  "fps": 60,
+  "target_resolution": "4k",
+  "making_of": true,
+  "export_jianying_draft": false,
+  "motion_pack": "fast_ffmpeg",
+  "quote_budget": {
+    "monthly_pool_credits": 1000,
+    "single_run_confirm_threshold": 200,
+    "approved_by_user": true
+  },
+  "shots": [
+    {
+      "shot_id": "W01_loop",
+      "kind": "flow_loop_wallpaper",
+      "duration_sec": 5.0,
+      "candidates_multiplier": 1,
+      "texture_class": "ambient_illust",
+      "clean_base_image": "d:/ai/gemini/视频/projects/demo_silver_butterfly_wallpaper/input/clean_base_4k.png",
+      "lock_same_first_last_frame": true,
+      "native_download_res": "720p",
+      "watermark_box_norm": [0.88, 0.89, 0.992, 0.992],
+      "prompt_5block": {
+        "framing_and_light": "Strictly locked-off static camera, zero camera movement, zero pan, zero zoom.",
+        "subject_and_texture": "Seamless looping live wallpaper animation preserving the exact anime illustration linework, colors, dappled sunlight, and framing.",
+        "single_continuous_action": "Character keeps pose completely still with gentle breathing and subtle hair strand sway while iridescent butterfly wings flutter softly and light particles drift.",
+        "hard_negatives": "ZERO camera drift, ZERO face or hand deformation, no text, no subtitles.",
+        "audio_foley_suffix": "Silent serene ambient atmosphere, no dialogue, no music."
+      }
+    }
+  ]
+}

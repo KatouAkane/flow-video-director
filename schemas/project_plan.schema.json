@@ -1,0 +1,129 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://flow-video-director.local/schemas/project_plan.schema.json",
+  "title": "FlowVideoProjectPlan",
+  "type": "object",
+  "required": ["project_id", "mode", "provider", "aspect_ratio", "fps", "shots"],
+  "additionalProperties": false,
+  "properties": {
+    "project_id": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{2,64}$"
+    },
+    "title": {
+      "type": "string"
+    },
+    "mode": {
+      "type": "string",
+      "enum": ["tvc_trailer", "live_wallpaper"]
+    },
+    "provider": {
+      "type": "string",
+      "enum": ["flow_browser", "flow_inbox", "gemini_veo_api", "volcengine_seedance"]
+    },
+    "compute_target": {
+      "type": "string",
+      "enum": ["auto", "local_5070", "colab_l4", "colab_a100"],
+      "default": "auto"
+    },
+    "aspect_ratio": {
+      "type": "string",
+      "enum": ["9:16", "16:9", "1:1"]
+    },
+    "fps": {
+      "type": "integer",
+      "enum": [24, 30, 50, 60]
+    },
+    "target_resolution": {
+      "type": "string",
+      "enum": ["720p", "1080p", "4k"],
+      "default": "4k"
+    },
+    "making_of": {
+      "type": "boolean",
+      "default": true
+    },
+    "export_jianying_draft": {
+      "type": "boolean",
+      "default": false
+    },
+    "motion_pack": {
+      "type": "string",
+      "default": "fast_ffmpeg"
+    },
+    "ecosystem_links": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "muse_wish_project_json": { "type": "string" },
+        "bunko_visual_dna_json": { "type": "string" },
+        "bunko_character_id": { "type": "string" },
+        "external_bgm_path": { "type": "string" }
+      }
+    },
+    "quote_budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "monthly_pool_credits": { "type": "integer", "minimum": 0, "default": 1000 },
+        "single_run_confirm_threshold": { "type": "integer", "minimum": 1, "default": 200 },
+        "approved_by_user": { "type": "boolean", "default": false }
+      }
+    },
+    "shots": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["shot_id", "kind", "duration_sec"],
+        "additionalProperties": false,
+        "properties": {
+          "shot_id": { "type": "string" },
+          "kind": {
+            "type": "string",
+            "enum": ["static_4k_brand", "flow_macro_video", "flow_loop_wallpaper", "code_motion_card"]
+          },
+          "duration_sec": { "type": "number", "minimum": 0.5, "maximum": 30.0 },
+          "candidates_multiplier": { "type": "integer", "enum": [1, 2, 3, 4], "default": 1 },
+          "texture_class": {
+            "type": "string",
+            "enum": ["thin_liquid", "thick_sauce", "solid_cream", "whipped_foam", "ambient_illust", "ui_showcase"]
+          },
+          "clean_base_image": { "type": "string" },
+          "lock_same_first_last_frame": { "type": "boolean", "default": false },
+          "native_download_res": {
+            "type": "string",
+            "const": "720p"
+          },
+          "watermark_box_norm": {
+            "type": "array",
+            "items": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+            "minItems": 4,
+            "maxItems": 4,
+            "description": "[x0, y0, x1, y1] normalized coordinates in [0, 1] for Clean Base Patch"
+          },
+          "prompt_5block": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "framing_and_light": { "type": "string" },
+              "subject_and_texture": { "type": "string" },
+              "single_continuous_action": { "type": "string" },
+              "hard_negatives": { "type": "string" },
+              "audio_foley_suffix": { "type": "string" }
+            }
+          },
+          "typography": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "headline": { "type": "string" },
+              "subline": { "type": "string" },
+              "accent_hex": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

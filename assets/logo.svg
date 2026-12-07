@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <rect x="20" y="20" width="216" height="216" rx="44" fill="#12141A"/>
+  <rect x="30" y="30" width="196" height="196" rx="36" fill="none" stroke="#2D3342" stroke-width="4"/>
+  <!-- Clapperboard top bar -->
+  <path d="M56 66 H200 A12 12 0 0 1 212 78 V98 H44 V78 A12 12 0 0 1 56 66 Z" fill="#F59E0B"/>
+  <path d="M74 66 L94 98 M118 66 L138 98 M162 66 L182 98" stroke="#12141A" stroke-width="10" stroke-linecap="butt"/>
+  <!-- Main viewport frame -->
+  <rect x="44" y="98" width="168" height="104" rx="10" fill="#1B202C" stroke="#F59E0B" stroke-width="4"/>
+  <!-- Play triangle + Flow wave -->
+  <polygon points="112,126 112,174 154,150" fill="#F8FAFC"/>
+  <path d="M58 182 Q92 162 128 180 T198 174" fill="none" stroke="#38BDF8" stroke-width="6" stroke-linecap="round"/>
+</svg>
