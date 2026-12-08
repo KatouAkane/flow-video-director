@@ -5,31 +5,44 @@ import numpy as np
 from PIL import Image
 
 if __package__:
-    from .quote_gate import output_path
+    from .quote_gate import (
+        DEFAULT_PATCH_FEATHER_PX,
+        DEFAULT_PATCH_RING_PX,
+        compute_clean_ring_geometry,
+        output_path,
+    )
 else:
-    from quote_gate import output_path
+    from quote_gate import (
+        DEFAULT_PATCH_FEATHER_PX,
+        DEFAULT_PATCH_RING_PX,
+        compute_clean_ring_geometry,
+        output_path,
+    )
 
 BOX = (.86, .88, .995, .995)
 
 
-def apply_clean_base_patch(frame_rgb, clean_base_rgb, box_norm=BOX, feather_px=12, ring_px=10):
+def apply_clean_base_patch(frame_rgb, clean_base_rgb, box_norm=BOX,
+                           feather_px=DEFAULT_PATCH_FEATHER_PX, ring_px=DEFAULT_PATCH_RING_PX):
     frame = np.asarray(frame_rgb)
-    h, w, channels = frame.shape
-    left, top, right, bottom = box_norm
-    if (channels != 3 or not 0 <= left < right <= 1 or not 0 <= top < bottom <= 1
-            or feather_px < 0 or ring_px < 1):
+    if frame.ndim != 3 or frame.shape[2] != 3:
         raise ValueError("Invalid RGB frame, normalized box, feather or ring")
+    h, w, _channels = frame.shape
+    try:
+        geom = compute_clean_ring_geometry(w, h, box_norm, feather_px, ring_px)
+    except ValueError as exc:
+        raise ValueError("Invalid RGB frame, normalized box, feather or ring") from exc
+    if not geom["has_clean_ring"]:
+        raise ValueError("No clean reference ring available")
     base = np.asarray(clean_base_rgb)
     if base.shape != frame.shape:
         base = np.asarray(Image.fromarray(base).resize((w, h), Image.Resampling.LANCZOS))
-    x0, y0 = int(left*w), int(top*h)
-    x1, y1 = int(np.ceil(right*w)), int(np.ceil(bottom*h))
-    px, py = max(0, x0-feather_px), max(0, y0-feather_px)
-    ex, ey = min(w, x1+feather_px), min(h, y1+feather_px)
-    rx, ry = max(0, px-ring_px), max(0, py-ring_px)
-    region = np.s_[ry:min(h, ey+ring_px), rx:min(w, ex+ring_px)]
+    x0, y0, x1, y1 = geom["x0"], geom["y0"], geom["x1"], geom["y1"]
+    px, py, ex, ey = geom["px"], geom["py"], geom["ex"], geom["ey"]
+    rx, ry, rex, rey = geom["rx"], geom["ry"], geom["rex"], geom["rey"]
+    region = np.s_[ry:rey, rx:rex]
     ring = np.ones(base[region].shape[:2], dtype=bool)
-    ring[py-ry:ey-ry, px-rx:ex-rx] = False
+    ring[py - ry:ey - ry, px - rx:ex - rx] = False
     if not ring.any():
         raise ValueError("No clean reference ring available")
     source, target = base[region][ring], frame[region][ring]

@@ -63,6 +63,7 @@
     metricFps: document.getElementById("metric-fps"),
     metricMae: document.getElementById("metric-mae"),
     metricMit: document.getElementById("metric-mit"),
+    badgeGrid: document.getElementById("badge-grid"),
     sellBadges: [0, 1, 2, 3].map(function (i) { return document.getElementById("sell-badge-" + i); }),
     sceneSteps: document.getElementById("scene-steps"),
     stepsHead: document.getElementById("steps-head"),
@@ -131,6 +132,30 @@
     return (Number.isFinite(n) && n > 0) ? n : DEFAULT_FPS;
   }
 
+  function normalizeFeatures(rawList) {
+    var maxSlots = els.sellBadges.length;
+    var normalized = [];
+    for (var i = 0; i < rawList.length && normalized.length < maxSlots; i++) {
+      var incoming = rawList[i];
+      var defaultTag = "0" + (normalized.length + 1);
+      if (typeof incoming === "string" && incoming.trim()) {
+        normalized.push({ tag: defaultTag, title: incoming.trim(), desc: "" });
+      } else if (incoming && typeof incoming === "object") {
+        var hasTag = typeof incoming.tag === "string" && incoming.tag.trim();
+        var hasTitle = typeof incoming.title === "string" && incoming.title.trim();
+        var hasDesc = typeof incoming.desc === "string" && incoming.desc.trim();
+        if (hasTag || hasTitle || hasDesc) {
+          normalized.push({
+            tag: hasTag ? incoming.tag.trim() : defaultTag,
+            title: hasTitle ? incoming.title.trim() : "",
+            desc: hasDesc ? incoming.desc.trim() : ""
+          });
+        }
+      }
+    }
+    return normalized;
+  }
+
   function applyConfigToDom() {
     els.badgeText.textContent = config.badge;
     els.heroTitle.textContent = config.headline;
@@ -144,15 +169,39 @@
     document.documentElement.style.setProperty("--accent", config.accentHex);
     document.documentElement.style.setProperty("--secondary", config.secondaryHex);
     els.body.dataset.aspect = config.aspectRatio;
+    var activeCount = Math.min(config.features.length, els.sellBadges.length);
+    if (els.badgeGrid) {
+      els.badgeGrid.dataset.count = String(activeCount);
+    }
     els.sellBadges.forEach(function (card, idx) {
-      var item = config.features[idx];
-      if (!card || !item) return;
+      if (!card) return;
+      var item = idx < activeCount ? config.features[idx] : null;
       var tagEl = card.querySelector(".sell-tag");
       var titleEl = card.querySelector(".sell-title");
       var descEl = card.querySelector(".sell-desc");
-      if (tagEl && typeof item.tag === "string") tagEl.textContent = item.tag;
-      if (titleEl && typeof item.title === "string") titleEl.textContent = item.title;
-      if (descEl && typeof item.desc === "string") descEl.textContent = item.desc;
+      if (!item) {
+        card.hidden = true;
+        card.setAttribute("aria-hidden", "true");
+        card.style.display = "none";
+        card.style.opacity = "0";
+        card.style.transform = "none";
+        if (tagEl) tagEl.textContent = "";
+        if (titleEl) titleEl.textContent = "";
+        if (descEl) descEl.textContent = "";
+        return;
+      }
+      card.hidden = false;
+      card.removeAttribute("aria-hidden");
+      card.style.display = "";
+      if (tagEl) {
+        tagEl.textContent = item.tag || "";
+        tagEl.style.display = item.tag ? "" : "none";
+      }
+      if (titleEl) titleEl.textContent = item.title || "";
+      if (descEl) {
+        descEl.textContent = item.desc || "";
+        descEl.style.display = item.desc ? "" : "none";
+      }
     });
     document.querySelectorAll("[data-aspect-btn]").forEach(function (btn) {
       btn.classList.toggle("is-active", btn.getAttribute("data-aspect-btn") === config.aspectRatio);
@@ -210,7 +259,16 @@
     els.windowSheen.style.opacity = (wSheen > 0 && wSheen < 1 ? Math.sin(wSheen * Math.PI) * 0.85 : 0).toFixed(4);
 
     // Scene 2: High-Contrast Selling Badges (2.5s - 5.2s)
+    var activeCount = Math.min(config.features.length, els.sellBadges.length);
     els.sellBadges.forEach(function (card, idx) {
+      if (!card) return;
+      if (idx >= activeCount) {
+        card.hidden = true;
+        card.style.display = "none";
+        card.style.opacity = "0";
+        card.style.transform = "none";
+        return;
+      }
       var start = 2.65 + idx * 0.28;
       var enter = easeOutExpo(norm(t, start, start + 0.65));
       var alpha = enter * (1 - heroExit);
@@ -299,21 +357,8 @@
         } else if (key === "secondaryHex") {
           config.secondaryHex = sanitizeHexColor(nextConfig.secondaryHex, config.secondaryHex);
         } else if (key === "features") {
-          if (Array.isArray(nextConfig.features) && nextConfig.features.length) {
-            config.features = config.features.map(function (prev, idx) {
-              var incoming = nextConfig.features[idx];
-              if (typeof incoming === "string" && incoming.trim()) {
-                return { tag: prev.tag, title: incoming.trim(), desc: prev.desc };
-              }
-              if (incoming && typeof incoming === "object") {
-                return {
-                  tag: (typeof incoming.tag === "string" && incoming.tag.trim()) ? incoming.tag.trim() : prev.tag,
-                  title: (typeof incoming.title === "string" && incoming.title.trim()) ? incoming.title.trim() : prev.title,
-                  desc: (typeof incoming.desc === "string" && incoming.desc.trim()) ? incoming.desc.trim() : prev.desc
-                };
-              }
-              return Object.assign({}, prev);
-            });
+          if (Array.isArray(nextConfig.features)) {
+            config.features = normalizeFeatures(nextConfig.features);
           }
         } else if (typeof nextConfig[key] === "string" && nextConfig[key].trim()) {
           config[key] = nextConfig[key].trim();

@@ -66,9 +66,7 @@ def _wav_beats(path, duration):
     return [round(float(i*hop/rate), 3) for i in selected]
 
 
-HEAVY_SECTION_KEYS = frozenset({
-    "chords", "melody_notes", "bass_notes", "drum_grid", "arp_notes", "vocal_notes", "lyrics", "notes"
-})
+SECTION_SUMMARY_KEYS = ("id", "name", "kind", "label")
 ARTIFACT_AUDIO_KEYS = ("export_master_wav", "master_wav", "master_whitebox_wav", "wav", "audio_path")
 
 
@@ -110,10 +108,11 @@ def load_beat_grid(muse_wish_json=None, wav_path=None, duration_sec=22.0):
         raise ValueError("Expected a nonnegative duration")
     audio = str(wav_path) if wav_path else None
     sections = []
-    downbeat_stride = 4
+    downbeats = []
     if wav_path and not muse_wish_json:
         beats = _wav_beats(wav_path, duration_sec)
         bpm = round(60/float(np.median(np.diff(beats))), 3) if len(beats) > 1 else None
+        downbeats = beats[::4]
     else:
         project = {}
         blueprint = {}
@@ -139,20 +138,34 @@ def load_beat_grid(muse_wish_json=None, wav_path=None, duration_sec=22.0):
         if not np.isfinite(bpm) or bpm <= 0:
             raise ValueError("BPM must be positive")
         beats_per_bar = _beats_per_bar(blueprint.get("time_sig") or project.get("time_sig"))
-        downbeat_stride = max(1, round(beats_per_bar))
         step = 60/bpm
         beats = np.arange(0, duration_sec, step).round(3).tolist()
+        bar_sec = beats_per_bar * step
+        if duration_sec > 0:
+            bar_idx = 0
+            while True:
+                t = bar_idx * bar_sec
+                if t >= duration_sec - 1e-12:
+                    break
+                downbeats.append(round(t, 3))
+                bar_idx += 1
         raw_sections = project.get("sections") or blueprint.get("sections") or []
         cursor_bar = 0.0
         for section in raw_sections:
             if not isinstance(section, dict):
                 continue
-            meta = {k: v for k, v in section.items() if k not in HEAVY_SECTION_KEYS}
+            summary = {
+                k: section[k]
+                for k in SECTION_SUMMARY_KEYS
+                if k in section and isinstance(section[k], (str, int, float)) and not isinstance(section[k], bool)
+            }
             if "start_beat" in section and "end_beat" in section:
                 start_beat = float(section["start_beat"])
                 end_beat = float(section["end_beat"])
                 sections.append({
-                    **meta,
+                    **summary,
+                    "start_beat": start_beat,
+                    "end_beat": end_beat,
                     "start_sec": round(start_beat * step, 3),
                     "end_sec": round(end_beat * step, 3),
                 })
@@ -164,7 +177,8 @@ def load_beat_grid(muse_wish_json=None, wav_path=None, duration_sec=22.0):
                 start_beat = round(start_bar * beats_per_bar, 3)
                 end_beat = round(end_bar * beats_per_bar, 3)
                 sections.append({
-                    **meta,
+                    **summary,
+                    "bars": int(bars) if bars.is_integer() else bars,
                     "start_bar": int(start_bar) if start_bar.is_integer() else start_bar,
                     "end_bar": int(end_bar) if end_bar.is_integer() else end_bar,
                     "start_beat": start_beat,
@@ -172,7 +186,7 @@ def load_beat_grid(muse_wish_json=None, wav_path=None, duration_sec=22.0):
                     "start_sec": round(start_beat * step, 3),
                     "end_sec": round(end_beat * step, 3),
                 })
-    return dict(bpm=bpm, beat_times_sec=beats, downbeat_times_sec=beats[::downbeat_stride],
+    return dict(bpm=bpm, beat_times_sec=beats, downbeat_times_sec=downbeats,
                 audio_path=audio, sections=sections)
 
 

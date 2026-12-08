@@ -83,6 +83,7 @@ def analyze_frame_sequence(frames, fps, target_window_sec=None, check_loop_seam=
 
 
 def build_contact_sheet_12(frames, fps, out_jpg, cols=4, rows=3):
+    dest = output_path(out_jpg)
     if not len(frames) or min(fps, rows, cols) <= 0:
         raise ValueError("Positive frame count, fps and grid dimensions required")
     indices = np.linspace(0, len(frames)-1, min(12, len(frames), rows*cols), dtype=int)
@@ -100,7 +101,6 @@ def build_contact_sheet_12(frames, fps, out_jpg, cols=4, rows=3):
         label = f"#{idx:02} {idx/fps:.2f}s"
         draw.rectangle(draw.textbbox((x+3, y+2), label), fill="black")
         draw.text((x+3, y+2), label, fill="white")
-    dest = output_path(out_jpg)
     dest.parent.mkdir(parents=True, exist_ok=True)
     sheet.save(dest, format="JPEG", quality=95)
     return dest

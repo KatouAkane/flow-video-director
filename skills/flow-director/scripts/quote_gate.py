@@ -14,6 +14,7 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parents[3]
 SOURCE_ROOT = Path(r"d:\ai\gemini\Software Engineering\projects\flow-video-director").resolve()
 PLUGINS_ROOT = (Path.home() / ".gemini" / "config" / "plugins").resolve()
+HOST_CONFIG_FILE = (Path.home() / ".gemini" / "config" / "config.json").resolve()
 SCHEMA = json.loads((ROOT / "schemas/project_plan.schema.json").read_text(encoding="utf-8"))
 SHOT = SCHEMA["properties"]["shots"]["items"]
 BLOCKS = tuple(SHOT["properties"]["prompt_5block"]["properties"])
@@ -21,13 +22,20 @@ ALLOWED_MODES = frozenset(SCHEMA["properties"]["mode"]["enum"])
 ALLOWED_PROVIDERS = frozenset(SCHEMA["properties"]["provider"]["enum"])
 ALLOWED_SHOT_KINDS = frozenset(SHOT["properties"]["kind"]["enum"])
 MAX_SINGLE_RUN_THRESHOLD = 200
+NATIVE_720P_SIZES = {"16:9": (1280, 720), "9:16": (720, 1280), "1:1": (720, 720)}
+DEFAULT_PATCH_FEATHER_PX = 12
+DEFAULT_PATCH_RING_PX = 10
 HEX_COLOR_RE = re.compile(r"^#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$")
 LOCK = "Strictly locked-off static camera, zero camera movement, zero pan, zero zoom"
 FOLEY = "Pure close-up dry ASMR foley ONLY, strictly NO background music, NO piano, NO voices"
 RED = "[REDLINE_VIOLATION]"
 REDLINE_PATTERN = re.compile(
     r"gflow-cli|ffroliva|/applications/editroom\.app|\beditroom\.app\b|"
-    r"recaptcha|hcaptcha|turnstile|bypass(?:ing)?[\s_-]+(?:captcha|bot|human)|"
+    r"recaptcha|hcaptcha|"
+    r"cloudflare[\s_-]+turnstile|"
+    r"turnstile[\s_-]+(?:captcha|challenge|token|bypass|solver|solve|verify|verification|anti[\s_-]?bot|widget)|"
+    r"(?:bypass|solve|solving|defeat|crack|auto[\s_-]?solve|headless)[\s_-]+(?:[\w-]+[\s_-]+){0,2}turnstile|"
+    r"bypass(?:ing)?[\s_-]+(?:captcha|bot|human)|"
     r"(?:steal|extract|grab|scrape|dump|harvest|hijack|sniff|read|export|copy|inject|replay|spoof|forge|pull)\w*"
     r"[\s_-]+(?:[\w-]+[\s_-]+){0,2}(?:browser[\s_-]+)?cookies?|"
     r"browser[\s_-]+cookies?[\s_-]+(?:dump|extract|steal|grab|export|replay|auth)|"
@@ -35,7 +43,7 @@ REDLINE_PATTERN = re.compile(
     r"(?:浏览器|chrome|edge|firefox|账号|登录|会话)?[^\n。；;]{0,8}(?:cookies?|登录态|凭证)|"
     r"cookies?[^\n。；;]{0,12}(?:抓取|提取|导出|注入|复用|调私有|私有(?:网页)?接口|逆向)|"
     r"(?:无头|后台|自动|脚本|绕过|破解|代签|打码)[^\n。；;]{0,10}"
-    r"(?:代签|人机验证|验证码|recaptcha|逆向|爬虫|私有(?:网页)?接口)|"
+    r"(?:代签|人机验证|验证码|recaptcha|hcaptcha|turnstile|逆向|爬虫|私有(?:网页)?接口)|"
     r"(?:逆向|爬虫)[^\n。；;]{0,12}(?:私有(?:网页)?接口|flow\.google\.com|网页接口)",
     re.I,
 )
@@ -52,7 +60,10 @@ def _is_within(dest, root):
 
 
 def forbidden_output_roots():
-    candidates = [ROOT.resolve(), SOURCE_ROOT, PLUGINS_ROOT]
+    candidates = [ROOT.resolve(), SOURCE_ROOT, PLUGINS_ROOT, (Path.home() / ".gemini" / "config" / "plugins").resolve()]
+    userprofile = os.getenv("USERPROFILE", "").strip()
+    if userprofile:
+        candidates.append(_norm_path(Path(userprofile) / ".gemini" / "config" / "plugins"))
     extra = os.getenv("FLOW_PROTECTED_ROOTS", "")
     for item in extra.split(os.pathsep):
         if item.strip():
@@ -67,18 +78,74 @@ def forbidden_output_roots():
     return tuple(unique)
 
 
+def forbidden_output_files():
+    candidates = [HOST_CONFIG_FILE, (Path.home() / ".gemini" / "config" / "config.json").resolve()]
+    userprofile = os.getenv("USERPROFILE", "").strip()
+    if userprofile:
+        candidates.append(_norm_path(Path(userprofile) / ".gemini" / "config" / "config.json"))
+    extra = os.getenv("FLOW_PROTECTED_FILES", "")
+    for item in extra.split(os.pathsep):
+        if item.strip():
+            candidates.append(_norm_path(item.strip()))
+    seen = set()
+    unique = []
+    for path in candidates:
+        key = os.path.normcase(str(path)).rstrip("\\/")
+        if key not in seen:
+            seen.add(key)
+            unique.append(path)
+    return tuple(unique)
+
+
 def assert_allowed_provider(provider):
-    if provider not in ALLOWED_PROVIDERS:
+    if not isinstance(provider, str) or provider not in ALLOWED_PROVIDERS:
         raise ValueError(f"{RED} unauthorized provider: {provider!r} (allowed: {sorted(ALLOWED_PROVIDERS)})")
     return provider
 
 
 def output_path(path):
     dest = _norm_path(path)
+    posix_lower = dest.as_posix().lower()
     if (any(_is_within(dest, root) for root in forbidden_output_roots())
-            or "/.gemini/config/plugins/" in (dest.as_posix().lower() + "/")):
+            or any(_is_within(dest, protected) for protected in forbidden_output_files())
+            or "/.gemini/config/plugins/" in (posix_lower + "/")
+            or "/.gemini/config/config.json/" in (posix_lower + "/")):
         raise ValueError(f"{RED} forbidden output: {dest}")
     return dest
+
+
+def compute_clean_ring_geometry(width, height, box_norm,
+                                feather_px=DEFAULT_PATCH_FEATHER_PX, ring_px=DEFAULT_PATCH_RING_PX):
+    if (isinstance(width, bool) or isinstance(height, bool)
+            or not isinstance(width, int) or not isinstance(height, int)
+            or width < 1 or height < 1):
+        raise ValueError("Invalid frame dimensions")
+    if (isinstance(feather_px, bool) or isinstance(ring_px, bool)
+            or not isinstance(feather_px, int) or not isinstance(ring_px, int)
+            or feather_px < 0 or ring_px < 1):
+        raise ValueError("Invalid feather or ring size")
+    if not isinstance(box_norm, (list, tuple)) or len(box_norm) != 4:
+        raise ValueError("watermark_box_norm must be a 4-element [x0, y0, x1, y1] box")
+    left, top, right, bottom = box_norm
+    if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
+           for v in (left, top, right, bottom)):
+        raise ValueError("watermark_box_norm coordinates must be finite numbers")
+    if not (0.0 <= left < right <= 1.0 and 0.0 <= top < bottom <= 1.0):
+        raise ValueError("Invalid normalized box coordinates")
+    x0, y0 = int(left * width), int(top * height)
+    x1, y1 = int(math.ceil(right * width)), int(math.ceil(bottom * height))
+    px, py = max(0, x0 - feather_px), max(0, y0 - feather_px)
+    ex, ey = min(width, x1 + feather_px), min(height, y1 + feather_px)
+    rx, ry = max(0, px - ring_px), max(0, py - ring_px)
+    rex, rey = min(width, ex + ring_px), min(height, ey + ring_px)
+    ring_pixels = (rey - ry) * (rex - rx) - (ey - py) * (ex - px)
+    return dict(
+        x0=x0, y0=y0, x1=x1, y1=y1,
+        px=px, py=py, ex=ex, ey=ey,
+        rx=rx, ry=ry, rex=rex, rey=rey,
+        ring_pixels=ring_pixels,
+        has_clean_ring=ring_pixels > 0,
+    )
 
 
 def _check(value, spec, loc, errors):
@@ -120,7 +187,7 @@ def _check(value, spec, loc, errors):
 def _scan(value, loc, errors):
     if isinstance(value, dict):
         for key, item in value.items():
-            if loc == "plan" and key == "provider" and item not in ALLOWED_PROVIDERS:
+            if loc == "plan" and key == "provider" and (not isinstance(item, str) or item not in ALLOWED_PROVIDERS):
                 errors.append(f"{RED} {loc}.{key}: unauthorized provider {item!r}")
             if key == "native_download_res" and item != "720p":
                 errors.append(f"{RED} {loc}.{key}: 720p required")
@@ -160,12 +227,19 @@ def validate_project_plan(plan, output_dir=None):
         if not sid or re.search(r'[\\/:*?"<>|\x00-\x1f]', sid) or sid.casefold() in ids:
             errors.append(f"invalid or duplicate shot_id: {sid}")
         ids.add(sid.casefold())
-        if kind not in ALLOWED_SHOT_KINDS:
+        if not isinstance(kind, str) or kind not in ALLOWED_SHOT_KINDS:
             errors.append(f"{RED} {sid}: unauthorized shot kind {kind!r}")
         if "watermark_box_norm" in shot:
-            x0, y0, x1, y1 = shot["watermark_box_norm"]
-            if not (0.0 <= x0 < x1 <= 1.0 and 0.0 <= y0 < y1 <= 1.0) or (x0 <= 0.0 and y0 <= 0.0 and x1 >= 1.0 and y1 >= 1.0):
-                errors.append(f"{sid}: watermark_box_norm must satisfy 0 <= x0 < x1 <= 1, 0 <= y0 < y1 <= 1 and leave a clean ring")
+            native_w, native_h = NATIVE_720P_SIZES.get(plan["aspect_ratio"], (1280, 720))
+            try:
+                geom = compute_clean_ring_geometry(native_w, native_h, shot["watermark_box_norm"])
+            except ValueError:
+                geom = None
+            if geom is None or not geom["has_clean_ring"]:
+                errors.append(
+                    f"{sid}: watermark_box_norm leaves no clean reference ring at native 720p "
+                    f"({native_w}x{native_h}, feather={DEFAULT_PATCH_FEATHER_PX}px, ring={DEFAULT_PATCH_RING_PX}px)"
+                )
         typo = shot.get("typography")
         if isinstance(typo, dict) and "accent_hex" in typo and not HEX_COLOR_RE.fullmatch(typo["accent_hex"]):
             errors.append(f"{sid}: typography.accent_hex must be #RGB or #RRGGBB")
@@ -210,7 +284,7 @@ def estimate_quote(plan):
     budget = plan.get("quote_budget", {}) if isinstance(plan, dict) and isinstance(plan.get("quote_budget"), dict) else {}
     shots = plan.get("shots", []) if isinstance(plan, dict) and isinstance(plan.get("shots"), list) else []
     provider = plan.get("provider") if isinstance(plan, dict) else None
-    if provider in ALLOWED_PROVIDERS:
+    if isinstance(provider, str) and provider in ALLOWED_PROVIDERS:
         for shot in shots:
             if not isinstance(shot, dict) or not isinstance(shot.get("kind"), str) or "duration_sec" not in shot:
                 continue

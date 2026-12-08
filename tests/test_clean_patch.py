@@ -40,3 +40,8 @@ class PatchTests(unittest.TestCase):
                 Image.fromarray(self.base).save(src/name)
             dest = patch_frame_directory(src, root/"base.png", root/"patched")
             self.assertEqual(sorted(p.name for p in dest.iterdir()), ["00.png", "01.png"])
+
+    def test_near_full_box_rejected_at_720p(self):
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        with self.assertRaisesRegex(ValueError, "No clean reference ring available"):
+            apply_clean_base_patch(frame, frame, box_norm=(0.001, 0.001, 0.999, 0.999))

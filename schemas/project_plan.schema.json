@@ -168,7 +168,20 @@
           {
             "if": { "properties": { "kind": { "const": "code_motion_card" } } },
             "then": {
-              "required": ["typography"]
+              "required": ["typography"],
+              "properties": {
+                "typography": {
+                  "type": "object",
+                  "required": ["headline"],
+                  "properties": {
+                    "headline": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^[\\s\\S]*\\S[\\s\\S]*$"
+                    }
+                  }
+                }
+              }
             }
           }
         ]

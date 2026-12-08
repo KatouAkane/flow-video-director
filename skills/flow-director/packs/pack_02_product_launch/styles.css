@@ -423,6 +423,11 @@ body[data-aspect="9:16"] .win-sidebar {
   pointer-events: none;
 }
 
+.badge-grid[data-count="1"] {
+  grid-template-columns: minmax(0, 560px);
+  justify-content: center;
+}
+
 body[data-aspect="9:16"] .badge-grid {
   grid-template-columns: 1fr;
   gap: 10px;

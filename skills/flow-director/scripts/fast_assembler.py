@@ -64,44 +64,58 @@ def _unquote_ffconcat_path(raw):
     text = raw.strip()
     if not text:
         raise ValueError("Empty file entry in ffconcat manifest")
-    if text.startswith("'"):
-        out = []
-        i = 0
-        n = len(text)
-        while i < n:
-            if text[i] == "'":
-                i += 1
-                while i < n and text[i] != "'":
-                    out.append(text[i])
-                    i += 1
-                if i >= n:
-                    raise ValueError(f"Unterminated quote in ffconcat file entry: {raw}")
-                i += 1
-            elif text[i] == "\\" and i + 1 < n:
-                out.append(text[i + 1])
-                i += 2
-            elif text[i].isspace():
-                break
-            else:
+    out = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "'":
+            i += 1
+            while i < n and text[i] != "'":
                 out.append(text[i])
                 i += 1
-        return "".join(out)
-    return re.sub(r"\\(.)", r"\1", text)
+            if i >= n:
+                raise ValueError(f"Unterminated quote in ffconcat file entry: {raw}")
+            i += 1
+        elif ch == "\\" and i + 1 < n:
+            out.append(text[i + 1])
+            i += 2
+        elif ch.isspace():
+            raise ValueError(f"Unescaped whitespace in ffconcat file entry (quote paths with spaces): {raw}")
+        else:
+            out.append(ch)
+            i += 1
+    result = "".join(out)
+    if not result:
+        raise ValueError("Empty file entry in ffconcat manifest")
+    return result
 
 
 def validate_ffconcat_manifest(manifest_path):
     manifest = Path(manifest_path).resolve()
     if not manifest.is_file():
         raise FileNotFoundError(f"ffconcat manifest not found: {manifest}")
+    raw_bytes = manifest.read_bytes()
+    if raw_bytes.startswith(b"\xef\xbb\xbf"):
+        raise ValueError(f"ffconcat line 1: UTF-8 BOM is not supported by FFmpeg concat demuxer: {manifest}")
+    try:
+        content = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"ffconcat manifest must be valid UTF-8 without BOM: {manifest}") from exc
     members = []
-    for lineno, raw_line in enumerate(manifest.read_text(encoding="utf-8-sig").splitlines(), start=1):
+    seen_directive = False
+    for lineno, raw_line in enumerate(content.splitlines(), start=1):
         line = raw_line.strip()
         if not line or line.startswith("#"):
             continue
         if line == "ffconcat version 1.0":
+            if seen_directive:
+                raise ValueError(f"ffconcat line {lineno}: header must appear before directives")
+            seen_directive = True
             continue
+        seen_directive = True
         parts = line.split(None, 1)
-        directive = parts[0].lower()
+        directive = parts[0]
         arg = parts[1].strip() if len(parts) > 1 else ""
         if directive == "file":
             unquoted = _unquote_ffconcat_path(arg)
@@ -122,7 +136,7 @@ def validate_ffconcat_manifest(manifest_path):
             if not math.isfinite(val) or (val <= 0 if directive == "duration" else val < 0):
                 raise ValueError(f"ffconcat line {lineno}: out-of-range value for {directive}: {val}")
         else:
-            raise ValueError(f"ffconcat line {lineno}: disallowed directive: {directive}")
+            raise ValueError(f"ffconcat line {lineno}: disallowed directive (FFmpeg requires lowercase): {directive}")
     if not members:
         raise ValueError(f"ffconcat manifest contains no media entries: {manifest}")
     return members
@@ -201,7 +215,7 @@ def build_ffmpeg_assemble_command(input_path, out_mp4, audio_path=None, prefer_n
         should_mix = bool(mix_original) and _has_audio_stream(input_path)
         if should_mix:
             cmd += ["-i", str(audio_path)]
-            amix = f"[1:a:0]aloop=loop=-1:size=2e9[bgm];[0:a:0][bgm]amix=inputs=2:duration=first:normalize=0,{norm}[mix]"
+            amix = f"[0:a:0]apad[orig];[1:a:0]aloop=loop=-1:size=2e9[bgm];[orig][bgm]amix=inputs=2:duration=first:normalize=0,{norm}[mix]"
             if vfilter:
                 cmd += ["-filter_complex", f"[0:v:0]{vfilter}[vout];{amix}", "-map", "[vout]", "-map", "[mix]"]
             else:
@@ -230,6 +244,7 @@ def build_making_of_command(before_media, after_media, out_mp4, aspect_ratio="16
     }
     if aspect_ratio not in layouts:
         raise ValueError(f"Unsupported aspect_ratio: {aspect_ratio}")
+    dest = str(output_path(out_mp4))
     w, h, layout = layouts[aspect_ratio]
     streams = []
     for i, label in enumerate(("Reference", "Final")):
@@ -238,9 +253,11 @@ def build_making_of_command(before_media, after_media, out_mp4, aspect_ratio="16
                        f"drawtext=text={label}:x=12:y=12:fontcolor=white:box=1:boxcolor=black[v{i}]")
     streams.append(f"[v0][v1]{layout}=shortest=1[v]")
     still = Path(before_media).suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}
-    return [resolve_tool("ffmpeg"), "-y", *(["-loop", "1"] if still else []), "-i", str(before_media),
-            "-i", str(after_media), "-filter_complex", ";".join(streams), "-map", "[v]", "-map",
-            "1:a?", "-pix_fmt", "yuv420p", "-c:v", "libx264", str(output_path(out_mp4))]
+    before_args = ["-loop", "1", "-i", str(before_media)] if still else _ffmpeg_input_args(before_media)
+    after_args = _ffmpeg_input_args(after_media)
+    return [resolve_tool("ffmpeg"), "-y", *before_args, *after_args,
+            "-filter_complex", ";".join(streams), "-map", "[v]", "-map",
+            "1:a?", "-pix_fmt", "yuv420p", "-c:v", "libx264", dest]
 
 
 def export_jianying_draft_minimal(plan, resolved_clips, out_draft_dir):

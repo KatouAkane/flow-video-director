@@ -4,12 +4,17 @@ import io
 import json
 import os
 import runpy
+import subprocess
 import sys
 import tempfile
 import unittest
+import wave
 from pathlib import Path
 from types import ModuleType
 from unittest.mock import Mock, patch
+
+import numpy as np
+from PIL import Image
 
 from support import ROOT, director_cli, example
 from scripts.colab_burst import decide_compute_route, generate_colab_job_bundle
@@ -93,7 +98,7 @@ class HardwareTests(unittest.TestCase):
             self.assertIn("scale=2160:3840:flags=lanczos,cas=0.4", preview)
             self.assertEqual(preview[preview.index("-t")+1], "2")
 
-            # ffconcat with spaces in Windows path works in preview and rejects remote/non-media entries
+            # ffconcat with spaces in Windows path works in preview & making-of; rejects remote/non-media/BOM/uppercase
             spaced = Path(tmp) / "my clip dir"
             spaced.mkdir()
             png = spaced / "frame 01.png"
@@ -106,10 +111,24 @@ class HardwareTests(unittest.TestCase):
             self.assertIn("-safe", prev_concat)
             self.assertEqual(prev_concat[prev_concat.index("-r")+1], "50")
 
+            # making-of must also parse .ffconcat inputs through validated _ffmpeg_input_args while keeping still loop
+            mk_concat = fa.build_making_of_command(png, manifest, Path(tmp)/"mk.mp4", "16:9")
+            self.assertIn("-loop", mk_concat)
+            self.assertIn("-f", mk_concat)
+            self.assertIn("concat", mk_concat)
+            self.assertIn("-safe", mk_concat)
+            self.assertEqual(mk_concat[mk_concat.index("-safe")+1], "0")
+
+            mk_before_concat = fa.build_making_of_command(manifest, "after.mp4", Path(tmp)/"mk2.mp4", "16:9")
+            self.assertNotIn("-loop", mk_before_concat)
+            self.assertIn("concat", mk_before_concat)
+
             bad_url = Path(tmp) / "bad_url.ffconcat"
             bad_url.write_text("ffconcat version 1.0\nfile 'https://evil.example/x.mp4'\n", encoding="utf-8")
             with self.assertRaises(ValueError):
                 fa.validate_ffconcat_manifest(bad_url)
+            with self.assertRaises(ValueError):
+                fa.build_making_of_command(png, bad_url, Path(tmp)/"mk_bad.mp4")
 
             txt_file = Path(tmp) / "secret.txt"
             txt_file.write_text("hi", encoding="utf-8")
@@ -117,6 +136,27 @@ class HardwareTests(unittest.TestCase):
             bad_ext.write_text(f"ffconcat version 1.0\nfile '{txt_file.as_posix()}'\n", encoding="utf-8")
             with self.assertRaises(ValueError):
                 fa.validate_ffconcat_manifest(bad_ext)
+
+            # UTF-8 BOM, uppercase directives, and unquoted spaces must be rejected to match FFmpeg concat demuxer
+            bom_manifest = Path(tmp) / "bom.ffconcat"
+            bom_manifest.write_bytes(b"\xef\xbb\xbf" + f"ffconcat version 1.0\nfile '{png.as_posix()}'\n".encode("utf-8"))
+            with self.assertRaisesRegex(ValueError, "BOM"):
+                fa.validate_ffconcat_manifest(bom_manifest)
+
+            upper_manifest = Path(tmp) / "upper.ffconcat"
+            upper_manifest.write_text(f"ffconcat version 1.0\nFILE '{png.as_posix()}'\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "disallowed directive"):
+                fa.validate_ffconcat_manifest(upper_manifest)
+
+            upper_dur = Path(tmp) / "upper_dur.ffconcat"
+            upper_dur.write_text(f"ffconcat version 1.0\nfile '{png.as_posix()}'\nDURATION 1.0\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "disallowed directive"):
+                fa.validate_ffconcat_manifest(upper_dur)
+
+            unquoted_space = Path(tmp) / "unquoted.ffconcat"
+            unquoted_space.write_text(f"ffconcat version 1.0\nfile {png.as_posix()}\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "whitespace"):
+                fa.validate_ffconcat_manifest(unquoted_space)
 
     @patch.object(fa, "resolve_tool", side_effect=lambda name: name)
     def test_assemble_resolution_fps_mix_and_making_of(self, resolver):
@@ -134,14 +174,16 @@ class HardwareTests(unittest.TestCase):
                     self.assertEqual(command[command.index("-r")+1], "60")
                     self.assertIn("scale=3840:2160:flags=lanczos", command[command.index("-vf")+1])
 
-            # mix_original=True with source audio stream -> amix + combined video filter_complex
+            # mix_original=True with source audio stream -> apad + aloop + amix + combined video filter_complex
             with patch.object(fa.subprocess, "run", return_value=Mock(returncode=0, stdout="0\n")):
                 mixed = fa.build_ffmpeg_assemble_command(
                     "in.mp4", dest, "music.wav", prefer_nvenc=False, mix_original=True,
                     fps=50, aspect_ratio="9:16", target_resolution="1080p"
                 )
                 fc = mixed[mixed.index("-filter_complex")+1]
-                self.assertIn("amix=inputs=2:duration=first", fc)
+                self.assertIn("[0:a:0]apad[orig]", fc)
+                self.assertIn("aloop=loop=-1:size=2e9[bgm]", fc)
+                self.assertIn("[orig][bgm]amix=inputs=2:duration=first:normalize=0", fc)
                 self.assertIn("scale=1080:1920:flags=lanczos", fc)
                 self.assertEqual(mixed[mixed.index("-r")+1], "50")
 
@@ -228,3 +270,91 @@ class HardwareTests(unittest.TestCase):
                     aspect_ratio="16:9", target_resolution="4k",
                 )
                 mock_run.assert_called_once_with(["ffmpeg"], check=True)
+
+    def test_real_ffmpeg_short_original_mix_and_spaced_making_of(self):
+        try:
+            ffmpeg = fa.resolve_tool("ffmpeg")
+        except FileNotFoundError:
+            self.skipTest("ffmpeg unavailable")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sr = 48000
+
+            def write_tone(path: Path, freq: float, dur: float) -> None:
+                t = np.arange(int(sr * dur)) / sr
+                pcm = (np.sin(2 * np.pi * freq * t) * 12000).astype("<i2")
+                with wave.open(str(path), "wb") as w:
+                    w.setparams((1, 2, sr, 0, "NONE", "not compressed"))
+                    w.writeframes(pcm.tobytes())
+
+            orig_wav = root / "orig_short.wav"
+            bgm_wav = root / "bgm_loop.wav"
+            write_tone(orig_wav, 440.0, 0.6)
+            write_tone(bgm_wav, 880.0, 1.0)
+
+            src_mp4 = root / "src_5s_short_orig.mp4"
+            subprocess.run([
+                ffmpeg, "-y", "-v", "error",
+                "-f", "lavfi", "-i", "color=c=navy:s=320x240:r=25:d=5",
+                "-i", str(orig_wav),
+                "-map", "0:v:0", "-map", "1:a:0",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+                str(src_mp4),
+            ], check=True)
+
+            out_mp4 = root / "mixed_5s.mp4"
+            cmd = fa.build_ffmpeg_assemble_command(
+                src_mp4, out_mp4, bgm_wav, prefer_nvenc=False, mix_original=True
+            )
+            subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+
+            # Decode output video frames to assert full 5.00s video (125 frames @ 25fps)
+            vdec = subprocess.run(
+                [ffmpeg, "-v", "info", "-i", str(out_mp4), "-map", "0:v:0", "-f", "null", "-"],
+                capture_output=True, text=True, check=True,
+            )
+            frames_line = [ln for ln in vdec.stderr.splitlines() if "frame=" in ln][-1]
+            frame_count = int(frames_line.split("frame=")[1].strip().split()[0])
+            self.assertEqual(frame_count, 125)
+
+            # Decode audio and verify 440+880 during 0.1-0.5s, and 880 continuing after orig ends (1.5-4.5s)
+            dec_wav = root / "decoded.wav"
+            subprocess.run(
+                [ffmpeg, "-y", "-v", "error", "-i", str(out_mp4), "-ac", "1", "-ar", str(sr), str(dec_wav)],
+                check=True,
+            )
+            with wave.open(str(dec_wav), "rb") as w:
+                samples = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2").astype(float)
+            self.assertGreaterEqual(len(samples) / sr, 4.9)
+
+            def tone_mag(s0: float, s1: float, target_hz: float) -> float:
+                seg = samples[int(s0 * sr):int(s1 * sr)]
+                freqs = np.fft.rfftfreq(len(seg), 1 / sr)
+                mag = np.abs(np.fft.rfft(seg)) / len(seg)
+                return float(mag[np.argmin(np.abs(freqs - target_hz))])
+
+            self.assertGreater(tone_mag(0.1, 0.5, 440.0), 1000.0)
+            self.assertGreater(tone_mag(0.1, 0.5, 880.0), 1000.0)
+            self.assertLess(tone_mag(1.5, 4.5, 440.0), 50.0)
+            self.assertGreater(tone_mag(1.5, 4.5, 880.0), 1000.0)
+
+            # Spaced .ffconcat manifest must succeed via assemble --making-of
+            spaced = root / "my clip dir"
+            spaced.mkdir()
+            ref_png = spaced / "ref frame.png"
+            clip_png = spaced / "clip 01.png"
+            Image.new("RGB", (320, 180), (40, 80, 120)).save(ref_png)
+            Image.new("RGB", (320, 180), (180, 120, 40)).save(clip_png)
+            manifest = spaced / "shots list.ffconcat"
+            manifest.write_text(
+                f"ffconcat version 1.0\nfile '{clip_png.as_posix()}'\nduration 1.0\nfile '{clip_png.as_posix()}'\n",
+                encoding="utf-8",
+            )
+            mk_out = root / "making_of_concat.mp4"
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                rc = director_cli.main([
+                    "assemble", "--input", str(manifest), "--making-of", str(ref_png),
+                    "--aspect-ratio", "16:9", "--out", str(mk_out),
+                ])
+            self.assertEqual(rc, 0)
+            self.assertTrue(mk_out.is_file() and mk_out.stat().st_size > 1000)

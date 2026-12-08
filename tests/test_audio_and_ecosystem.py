@@ -41,7 +41,7 @@ class AudioTests(unittest.TestCase):
                 self.assertEqual(Path(grid["audio_path"]), path.parent/"mix.wav")
                 self.assertEqual(grid["sections"][0]["end_sec"], 2.4)
 
-            # Real muse-wish-studio blueprint + artifacts format
+            # Real muse-wish-studio blueprint + artifacts format (must strip heavy keys like lyric_tokens)
             (path.parent / "audio").mkdir()
             (path.parent / "audio/master.wav").write_bytes(b"RIFF")
             mw = {
@@ -51,7 +51,15 @@ class AudioTests(unittest.TestCase):
                     "time_sig": "4/4",
                     "total_bars": 24,
                     "sections": [
-                        {"id": "intro_1", "kind": "Intro", "bars": 4, "melody_notes": [{"pitch": 64}]},
+                        {
+                            "id": "intro_1", "kind": "Intro", "label": "前奏", "bars": 4,
+                            "melody_notes": [{"pitch": 64}],
+                            "lyric_tokens": [{"char": "风", "pitch": 64, "dur": 0.5}],
+                            "lyrics_lines": ["测试歌词"],
+                            "pattern_dsl": "x---x---",
+                            "energy": 0.7,
+                            "locked": False,
+                        },
                         {"id": "verse_1", "kind": "Verse", "bars": 8, "chords": [{"symbol": "Fmaj7"}]},
                         {"id": "chorus_1", "kind": "Chorus", "bars": 8},
                         {"id": "outro_1", "kind": "Outro", "bars": 4},
@@ -66,19 +74,36 @@ class AudioTests(unittest.TestCase):
             grid_mw = load_beat_grid(path, duration_sec=1.0)
             self.assertEqual(grid_mw["bpm"], 109.0)
             self.assertEqual(len(grid_mw["sections"]), 4)
+            allowed_summary_keys = {"id", "name", "kind", "label", "bars", "start_bar", "end_bar", "start_beat", "end_beat", "start_sec", "end_sec"}
+            for sec in grid_mw["sections"]:
+                self.assertTrue(set(sec.keys()).issubset(allowed_summary_keys), f"unexpected keys: {sec.keys()}")
+                for forbidden in ("lyric_tokens", "lyrics_lines", "melody_notes", "chords", "pattern_dsl", "energy", "locked"):
+                    self.assertNotIn(forbidden, sec)
+            self.assertEqual(grid_mw["sections"][0]["label"], "前奏")
             self.assertEqual(grid_mw["sections"][0]["start_bar"], 0)
             self.assertEqual(grid_mw["sections"][0]["end_bar"], 4)
             self.assertEqual(grid_mw["sections"][0]["end_beat"], 16.0)
             self.assertAlmostEqual(grid_mw["sections"][-1]["end_sec"], 52.844, places=2)
-            self.assertNotIn("melody_notes", grid_mw["sections"][0])
             self.assertEqual(Path(grid_mw["audio_path"]), (path.parent / "audio/master.wav").resolve())
 
-            # 3/4 time signature downbeat stride
+            # 3/4, 3/8, 5/8 time signatures (including non-integer quarter-note bar lengths)
             mw_waltz = {"blueprint": {"bpm": 120, "time_sig": "3/4", "sections": [{"id": "s1", "bars": 2}]}}
             path.write_text(json.dumps(mw_waltz), encoding="utf-8")
             grid_w = load_beat_grid(path, duration_sec=3.0)
             self.assertEqual(grid_w["downbeat_times_sec"], [0.0, 1.5])
             self.assertEqual(grid_w["sections"][0]["end_beat"], 6.0)
+
+            mw_38 = {"blueprint": {"bpm": 120, "time_sig": "3/8", "sections": [{"id": "s1", "bars": 4}]}}
+            path.write_text(json.dumps(mw_38), encoding="utf-8")
+            grid_38 = load_beat_grid(path, duration_sec=3.0)
+            self.assertEqual(grid_38["downbeat_times_sec"], [0.0, 0.75, 1.5, 2.25])
+            self.assertEqual(grid_38["sections"][0]["end_beat"], 6.0)
+            self.assertEqual(grid_38["sections"][0]["end_sec"], 3.0)
+
+            mw_58 = {"blueprint": {"bpm": 120, "time_sig": "5/8", "sections": [{"id": "s1", "bars": 2}]}}
+            path.write_text(json.dumps(mw_58), encoding="utf-8")
+            grid_58 = load_beat_grid(path, duration_sec=3.0)
+            self.assertEqual(grid_58["downbeat_times_sec"], [0.0, 1.25, 2.5])
 
     def test_snap(self):
         self.assertEqual(snap_cuts_to_beats([.10, .31, .98], [0, .5, 1]), [0, .31, 1])

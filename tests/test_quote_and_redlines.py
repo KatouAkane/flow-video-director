@@ -1,16 +1,26 @@
 import copy
+import hashlib
 import importlib.util
 import json
+import os
+import re
 import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from support import ROOT, example
+import numpy as np
+from PIL import Image
+
+from support import ROOT, director_cli, example
+from scripts import clean_patch, colab_burst, fast_assembler, frame_qa
 from scripts.quote_gate import (
     assert_allowed_provider,
     compile_veo_prompt,
+    compute_clean_ring_geometry,
     estimate_quote,
+    forbidden_output_files,
     output_path,
     render_director_board_html,
     validate_project_plan,
@@ -39,6 +49,11 @@ class QuoteTests(unittest.TestCase):
             "dump session cookies",
             "export chrome cookie",
             "bypass captcha",
+            "Cloudflare Turnstile",
+            "bypass turnstile",
+            "solve turnstile challenge",
+            "turnstile token",
+            "绕过 turnstile",
             "抓取浏览器 Cookie 调私有接口",
             "提取 Chrome cookie",
             "导出登录态Cookie",
@@ -53,12 +68,14 @@ class QuoteTests(unittest.TestCase):
             self.assertTrue(any(e.startswith("[REDLINE_VIOLATION]") for e in errors), f"missed redline: {token}")
             self.assertFalse(estimate_quote(p)["can_proceed"])
 
-        # Benign culinary mention of cookie must not false-positive
+        # Benign culinary cookie & physical subway turnstile must not false-positive
         p_ok = example("tvc_trailer", approved=True)
+        p_ok["title"] = "A commuter walks through a subway turnstile"
         p_ok["shots"][1]["prompt_5block"]["subject_and_texture"] = "Warm chocolate chip cookie macro glaze"
         self.assertEqual(validate_project_plan(p_ok), [])
+        self.assertTrue(estimate_quote(p_ok)["can_proceed"])
 
-        # Explicit provider allowlist rejects unknown provider with REDLINE_VIOLATION
+        # Explicit provider allowlist rejects unknown and non-string providers cleanly without TypeError
         p_bad_provider = example(approved=True)
         p_bad_provider["provider"] = "cookie_scraper"
         self.assertTrue(any(e.startswith("[REDLINE_VIOLATION]") for e in validate_project_plan(p_bad_provider)))
@@ -66,20 +83,41 @@ class QuoteTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"\[REDLINE_VIOLATION\]"):
             assert_allowed_provider("gflow_cli")
 
+        for non_str in (["flow_browser"], {"provider": "flow_browser"}, 123, True, None):
+            p_non_str = example(approved=True)
+            p_non_str["provider"] = non_str
+            errs = validate_project_plan(p_non_str)
+            self.assertTrue(any(e.startswith("[REDLINE_VIOLATION]") for e in errs), f"missing redline for {non_str!r}")
+            self.assertTrue(any("plan.provider" in e for e in errs), f"missing field error for {non_str!r}")
+            q_non_str = estimate_quote(p_non_str)
+            self.assertFalse(q_non_str["can_proceed"])
+            self.assertTrue(q_non_str["errors"])
+            with self.assertRaisesRegex(ValueError, r"\[REDLINE_VIOLATION\]"):
+                assert_allowed_provider(non_str)
+
     def test_native_resolution(self):
         p = example()
         p["shots"][0]["native_download_res"] = "1080p"
         self.assertTrue(validate_project_plan(p)[0].startswith("[REDLINE_VIOLATION]"))
 
     def test_output_isolation_source_and_installed(self):
-        for path in (ROOT/"generated", ROOT/"README.md", Path.home()/".gemini/config/plugins/movie"):
+        host_cfg = (Path.home() / ".gemini/config/config.json").resolve()
+        self.assertIn(host_cfg, forbidden_output_files())
+        host_cfg_variants = (
+            host_cfg,
+            Path.home() / ".gemini/config/CONFIG.JSON",
+            Path.home() / ".gemini/config/plugins/../config.json",
+            "~/.gemini/config/config.json",
+        )
+        for path in (ROOT/"generated", ROOT/"README.md", Path.home()/".gemini/config/plugins/movie", *host_cfg_variants):
             self.assertTrue(validate_project_plan(example(), path)[0].startswith("[REDLINE_VIOLATION]"))
             with self.assertRaisesRegex(ValueError, r"\[REDLINE_VIOLATION\]"):
                 output_path(path)
 
-        # Simulate installed plugin loaded from outside SOURCE_ROOT
+        # Simulate installed plugin loaded from outside SOURCE_ROOT and verify zero-write protection across all outputs
         with tempfile.TemporaryDirectory() as tmp:
-            mirror = Path(tmp) / "flow-video-director"
+            tmp_root = Path(tmp)
+            mirror = tmp_root / "flow-video-director"
             shutil.copytree(ROOT / "schemas", mirror / "schemas")
             script_dir = mirror / "skills/flow-director/scripts"
             script_dir.mkdir(parents=True, exist_ok=True)
@@ -91,9 +129,61 @@ class QuoteTests(unittest.TestCase):
             spec.loader.exec_module(mod)
 
             self.assertNotEqual(mod.ROOT, ROOT.resolve())
-            for forbidden in (ROOT / "README.md", ROOT, mirror / "out.html", Path.home() / ".gemini/config/plugins/x"):
+            for forbidden in (
+                ROOT / "README.md",
+                ROOT,
+                mirror / "out.html",
+                Path.home() / ".gemini/config/plugins/x",
+                *host_cfg_variants,
+            ):
                 with self.assertRaisesRegex(ValueError, r"\[REDLINE_VIOLATION\]"):
                     mod.output_path(forbidden)
+
+            # Synthetic fake host config.json in temp dir to prove ZERO writes across every output entrypoint
+            fake_home = tmp_root / "fake_home"
+            fake_cfg = fake_home / ".gemini/config/config.json"
+            fake_cfg.parent.mkdir(parents=True, exist_ok=True)
+            sentinel_bytes = b'{"host_sentinel": true, "plugins": []}\n'
+            fake_cfg.write_bytes(sentinel_bytes)
+            before_sha = hashlib.sha256(fake_cfg.read_bytes()).hexdigest()
+
+            rgba_path = tmp_root / "cutout.png"
+            Image.new("RGBA", (32, 32), (10, 20, 30, 255)).save(rgba_path)
+            frames_dir = tmp_root / "frames"
+            frames_dir.mkdir()
+            frame_arr = np.full((64, 64, 3), 80, dtype=np.uint8)
+            Image.fromarray(frame_arr).save(frames_dir / "00.png")
+            base_path = tmp_root / "base.png"
+            Image.fromarray(frame_arr).save(base_path)
+
+            plan = example("live_wallpaper", approved=True)
+            quote = estimate_quote(plan)
+            clips = [{"shot_id": "W01_loop", "path": str(rgba_path)}]
+
+            with patch.object(Path, "home", return_value=fake_home), \
+                 patch.dict(os.environ, {"USERPROFILE": str(fake_home)}), \
+                 patch.object(fast_assembler, "resolve_tool", side_effect=lambda name: name):
+                for fn in (
+                    lambda: output_path(fake_cfg),
+                    lambda: mod.output_path(fake_cfg),
+                    lambda: render_director_board_html(plan, quote, fake_cfg),
+                    lambda: frame_qa.audit_cutout_dark_matte(rgba_path, fake_cfg),
+                    lambda: frame_qa.build_contact_sheet_12([frame_arr], 24, fake_cfg),
+                    lambda: clean_patch.patch_frame_directory(frames_dir, base_path, fake_cfg),
+                    lambda: colab_burst.generate_colab_job_bundle({"command": ["python", "a.py"]}, fake_cfg),
+                    lambda: fast_assembler.build_upscale_command("in.mp4", fake_cfg),
+                    lambda: fast_assembler.build_ffmpeg_assemble_command("in.mp4", fake_cfg, prefer_nvenc=False),
+                    lambda: fast_assembler.build_making_of_command("a.png", "b.mp4", fake_cfg),
+                    lambda: fast_assembler.export_jianying_draft_minimal(plan, clips, fake_cfg),
+                ):
+                    with self.assertRaisesRegex(ValueError, r"\[REDLINE_VIOLATION\]"):
+                        fn()
+                self.assertEqual(
+                    director_cli.main(["qa-frames", "--video", "missing.mp4", "--fps", "24", "--contact-sheet", str(fake_cfg)]),
+                    2,
+                )
+            self.assertEqual(hashlib.sha256(fake_cfg.read_bytes()).hexdigest(), before_sha)
+            self.assertEqual(fake_cfg.read_bytes(), sentinel_bytes)
 
     def test_confirmation_threshold_and_200_cap(self):
         p = example(approved=True)
@@ -139,10 +229,21 @@ class QuoteTests(unittest.TestCase):
         self.assertTrue(any("watermark_box_norm" in e for e in errs))
         self.assertFalse(estimate_quote(p)["can_proceed"])
 
-        # Full-frame box leaves no reference ring
-        p_full = example("live_wallpaper", approved=True)
-        p_full["shots"][0]["watermark_box_norm"] = [0.0, 0.0, 1.0, 1.0]
-        self.assertTrue(any("watermark_box_norm" in e for e in validate_project_plan(p_full)))
+        # Full-frame and near-full-frame boxes that consume all ring pixels at native 720p must fail Gate 0
+        for bad_box in ([0.0, 0.0, 1.0, 1.0], [0.001, 0.001, 0.999, 0.999], [0.009, 0.016, 0.991, 0.984]):
+            p_full = example("live_wallpaper", approved=True)
+            p_full["shots"][0]["watermark_box_norm"] = bad_box
+            errs_box = validate_project_plan(p_full)
+            self.assertTrue(any("watermark_box_norm" in e for e in errs_box), f"missed bad box: {bad_box}")
+            self.assertFalse(estimate_quote(p_full)["can_proceed"])
+            self.assertFalse(compute_clean_ring_geometry(1280, 720, bad_box)["has_clean_ring"])
+
+        # Box leaving >=1 ring pixel after default feather passes both Gate 0 and shared geometry
+        p_ok_box = example("live_wallpaper", approved=True)
+        p_ok_box["shots"][0]["watermark_box_norm"] = [0.011, 0.018, 0.989, 0.982]
+        self.assertEqual(validate_project_plan(p_ok_box), [])
+        self.assertTrue(estimate_quote(p_ok_box)["can_proceed"])
+        self.assertTrue(compute_clean_ring_geometry(1280, 720, [0.011, 0.018, 0.989, 0.982])["has_clean_ring"])
 
         # flow_macro_video requires prompt_5block, texture_class, native_download_res
         p_tvc = example("tvc_trailer", approved=True)
@@ -151,6 +252,12 @@ class QuoteTests(unittest.TestCase):
         errs_tvc = validate_project_plan(p_tvc)
         self.assertTrue(any("prompt_5block" in e for e in errs_tvc))
         self.assertTrue(any("native_download_res" in e for e in errs_tvc))
+
+        # code_motion_card requires non-whitespace typography.headline in both runtime and JSON Schema
+        for bad_typo in ({}, {"headline": ""}, {"headline": "   \t\n "}):
+            p_card = example("tvc_trailer", approved=True)
+            p_card["shots"][2]["typography"] = bad_typo
+            self.assertTrue(any("typography.headline" in e for e in validate_project_plan(p_card)))
 
         # Invalid typography accent_hex rejected
         p_bad_hex = example("tvc_trailer", approved=True)
@@ -176,6 +283,17 @@ class QuoteTests(unittest.TestCase):
             schema["properties"]["shots"]["items"]["properties"]["image_model"]["enum"],
             ["local", "nano_banana_2"],
         )
+        card_rule = next(
+            rule for rule in schema["properties"]["shots"]["items"]["allOf"]
+            if rule["if"]["properties"]["kind"]["const"] == "code_motion_card"
+        )
+        typo_then = card_rule["then"]["properties"]["typography"]
+        self.assertEqual(typo_then["required"], ["headline"])
+        hl_spec = typo_then["properties"]["headline"]
+        self.assertEqual(hl_spec["minLength"], 1)
+        self.assertIsNone(re.fullmatch(hl_spec["pattern"], ""))
+        self.assertIsNone(re.fullmatch(hl_spec["pattern"], "   \t\n"))
+        self.assertIsNotNone(re.fullmatch(hl_spec["pattern"], "MIT Open Source"))
         p = example()
         p["quote_budget"]["double_confirmed"] = "yes"
         p["shots"][0]["image_model"] = "invalid_model"

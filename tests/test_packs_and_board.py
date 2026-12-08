@@ -59,10 +59,25 @@ class PacksAndBoardTests(unittest.TestCase):
             if pack_id == "pack_02_product_launch":
                 self.assertIn("features", meta["defaults"])
                 self.assertIn("nextConfig.features", js_text)
+                self.assertIn("normalizeFeatures", js_text)
+                self.assertIn('card.hidden = true', js_text)
+                self.assertIn('card.style.display = "none"', js_text)
+                self.assertIn('[data-count="1"]', css_text)
 
     def test_sync_script_distributes_setup_and_validates_target(self):
         sync_text = (ROOT / "sync-plugin.ps1").read_text(encoding="utf-8")
-        for marker in ("setup_tools.ps1", "LICENSE", "Test-PathOverlap", "StageDir", "flow-video-director"):
+        for marker in (
+            "setup_tools.ps1",
+            "LICENSE",
+            "Test-PathOverlap",
+            "Get-RealAncestorChain",
+            "GetFileInformationByHandle",
+            "GetFinalPathNameByHandleW",
+            "StageDir",
+            "BackupDir",
+            "System.Threading.Mutex",
+            "flow-video-director",
+        ):
             self.assertIn(marker, sync_text)
 
     def test_skill_markdown_covers_dual_sop_and_ecosystem(self):

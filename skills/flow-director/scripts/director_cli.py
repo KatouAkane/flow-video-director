@@ -90,6 +90,8 @@ def main(argv=None):
         elif action == "qa-cutout":
             result = frame_qa.audit_cutout_dark_matte(args.image, args.out)
         elif action == "qa-frames":
+            if args.contact_sheet:
+                quote_gate.output_path(args.contact_sheet)
             frames = frame_qa.extract_video_frames_ffmpeg(args.video, args.fps)
             result = frame_qa.analyze_frame_sequence(frames, args.fps, args.window, args.check_loop_seam)
             if args.contact_sheet:
