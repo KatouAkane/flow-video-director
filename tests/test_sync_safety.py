@@ -1705,6 +1705,100 @@ class SyncPluginSafetyTests(unittest.TestCase):
             self.assertEqual(json.loads((td6 / "plugin.json").read_text(encoding="utf-8"))["version"], "0.2.0-new")
             self.assertEqual(list(dp6.glob(".flow-video-director.*")), [])
 
+    def _empty_origin_fixture(self, root, tier, phase):
+        source = root / "source" / "flow-video-director"
+        _build_mock_source(source)
+        deploy = root / "plugins"
+        deploy.mkdir()
+        target = deploy / "flow-video-director"
+        run_id = "a1" * 16
+        stage = deploy / f".flow-video-director.stage.{run_id}"
+        backup = deploy / f".flow-video-director.backup.{run_id}"
+        backup.mkdir()
+        stage.mkdir()
+        for name in ("plugin.json", "README.md", "LICENSE", "setup_tools.ps1", "assets", "rules", "skills", "schemas"):
+            src = source / name
+            if src.is_dir():
+                shutil.copytree(src, stage / name, ignore=shutil.ignore_patterns("__pycache__"))
+            else:
+                shutil.copy2(src, stage / name)
+        state = dict(version=1, plugin=target.name, runId=run_id, target=str(target),
+                     tier=tier, phase=phase, stageDir=str(stage), backupDir=str(backup), staleStages=[])
+        return source / "sync-plugin.ps1", target, stage, backup, state
+
+    def _assert_recovery_refused(self, script, target):
+        def snapshot():
+            return {p.relative_to(target.parent): p.read_bytes() if p.is_file() else None
+                    for p in target.parent.rglob("*")}
+
+        before = snapshot()
+        for dry in (True, False):
+            result = _run_sync(script, target, dry_run=dry)
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertEqual(snapshot(), before)
+
+    def test_empty_origin_verification_preserves_unowned_entries(self):
+        for tier, problem in (("tier1", "extra-file"), ("tier2", "extra-file"),
+                              ("tier2", "missing-installed"), ("tier2", "legacy-extra")):
+            with self.subTest(tier=tier, problem=problem), tempfile.TemporaryDirectory() as tmp:
+                script, target, stage, _, state = self._empty_origin_fixture(
+                    Path(tmp), tier, f"{tier}_verifying")
+                stage.rename(target)
+                state["targetWasEmpty"] = True
+                if tier == "tier2":
+                    state.update(originalEntries=[], backedUp=[], installed=[p.name for p in target.iterdir()])
+                if problem == "missing-installed":
+                    state["installed"].remove("README.md")
+                else:
+                    (target / "user_doc.txt").write_bytes(b"KEEP")
+                if problem == "legacy-extra":
+                    del state["targetWasEmpty"]
+                (target.parent / ".flow-video-director.tx.json").write_text(json.dumps(state), encoding="utf-8")
+                self._assert_recovery_refused(script, target)
+
+    def test_legacy_tier1_empty_backup_publishes_only_verified_stage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script, target, stage, backup, state = self._empty_origin_fixture(
+                Path(tmp), "tier1", "tier1_moving_stage_to_target")
+            journal = target.parent / ".flow-video-director.tx.json"
+            journal.write_text(json.dumps(dict(state, runId="b2" * 16)), encoding="utf-8")
+            self._assert_recovery_refused(script, target)
+            journal.write_text(json.dumps(state), encoding="utf-8")
+            (stage / "README.md").rename(stage / "unexpected")
+            self._assert_recovery_refused(script, target)
+            (stage / "unexpected").rename(stage / "README.md")
+            (backup / "personal.txt").write_bytes(b"KEEP")
+            self._assert_recovery_refused(script, target)
+            (backup / "personal.txt").unlink()
+            expected = {p.name for p in stage.iterdir()}
+            result = _run_sync(script, target, dry_run=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(target.exists())
+            self.assertEqual(json.loads(journal.read_text()), state)
+            self.assertTrue(backup.is_dir())
+            result = _run_sync(script, target)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Publishing interrupted first-install stage", result.stdout)
+            self.assertEqual({p.name for p in target.iterdir()}, expected)
+            self.assertEqual(list(target.parent.glob(".flow-video-director.*")), [])
+
+    def test_explicit_null_empty_origin_refused_before_legacy_inference(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script, target, stage, _, state = self._empty_origin_fixture(
+                Path(tmp), "tier2", "tier2_installing")
+            target.mkdir()
+            (stage / "plugin.json").rename(target / "plugin.json")
+            state.update(originalEntries=[], backedUp=[], installed=["plugin.json"], targetWasEmpty=None)
+            journal = target.parent / ".flow-video-director.tx.json"
+            journal.write_text(json.dumps(state), encoding="utf-8")
+            self._assert_recovery_refused(script, target)
+            del state["targetWasEmpty"]
+            journal.write_text(json.dumps(state), encoding="utf-8")
+            result = _run_sync(script, target)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(len(list(target.iterdir())), 8)
+            self.assertEqual(list(target.parent.glob(".flow-video-director.*")), [])
+
 
 if __name__ == "__main__":
     unittest.main()

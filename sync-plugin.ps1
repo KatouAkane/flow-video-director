@@ -1005,6 +1005,7 @@ function Resolve-PendingSyncRecoveryPlan {
         TxStage                = ""
         TxBackup               = ""
         TxTargetWasEmpty       = $false
+        LegacyPublishState     = $null
         TxOrig                 = @()
         TxBackedUp             = @()
         TxInstalled            = @()
@@ -1069,11 +1070,10 @@ function Resolve-PendingSyncRecoveryPlan {
         if ($null -ne $rawRunId -and (-not ($rawRunId -is [string]))) {
             throw "Refusing recovery: transaction journal '$TxFile' field 'runId' must be a string."
         }
-        if ($hasTargetWasEmptyProp -and ($null -ne $rawTargetWasEmpty) -and (-not ($rawTargetWasEmpty -is [bool]))) {
+        if ($hasTargetWasEmptyProp -and ($rawTargetWasEmpty -isnot [bool])) {
             throw "Refusing recovery: transaction journal '$TxFile' field 'targetWasEmpty' must be a boolean."
         }
-        $txTargetWasEmptyExplicit = ($hasTargetWasEmptyProp -and ($null -ne $rawTargetWasEmpty))
-        $txTargetWasEmpty = if ($txTargetWasEmptyExplicit) { [bool]$rawTargetWasEmpty } else { $false }
+        $txTargetWasEmpty = [bool]$rawTargetWasEmpty
 
         $txPlugin = if ($null -ne $rawPlugin) { [string]$rawPlugin } else { "" }
         $txTargetRaw = if ($null -ne $rawTarget) { [string]$rawTarget } else { "" }
@@ -1138,7 +1138,28 @@ function Resolve-PendingSyncRecoveryPlan {
         $backupExists = (-not [string]::IsNullOrWhiteSpace($txBackup)) -and (Test-Path -LiteralPath $txBackup -PathType Container)
         $stageExists = (-not [string]::IsNullOrWhiteSpace($txStage)) -and (Test-Path -LiteralPath $txStage -PathType Container)
 
-        if ($txTargetWasEmptyExplicit -and $txTargetWasEmpty) {
+        $tier2Phase = $txPhase -in @("tier2_backing_up", "tier2_installing", "tier2_verifying", "tier2_rollback", "rollback_incomplete")
+        if (-not $hasTargetWasEmptyProp -and $tier2Phase -and $hasOrigArray -and
+            $txOrig.Count -eq 0 -and $txBackedUp.Count -eq 0 -and $txRestored.Count -eq 0 -and
+            $targetExistsDir -and ((-not $backupExists) -or (Test-EmptyTargetDirectory $txBackup))) {
+            $txTargetWasEmpty = $true
+        }
+
+        if ($txTargetWasEmpty) {
+            if ($tier2Phase) {
+                foreach ($entry in $txInstalled) {
+                    if (-not $allowedSyncSet.Contains($entry)) {
+                        throw "Refusing empty-target recovery: installed entry '$entry' is outside distribution items."
+                    }
+                }
+            }
+            if ($targetExistsDir) {
+                foreach ($entry in (Get-ChildItem -LiteralPath $TargetFull -Force)) {
+                    if (-not $allowedSyncSet.Contains($entry.Name) -or ($tier2Phase -and $entry.Name -notin $txInstalled)) {
+                        throw "Refusing empty-target recovery: unexpected entry '$($entry.Name)' in '$TargetFull'."
+                    }
+                }
+            }
             if (($txOrig.Count -gt 0) -or ($txBackedUp.Count -gt 0) -or ($txRestored.Count -gt 0)) {
                 throw "Refusing recovery: transaction journal '$TxFile' marks targetWasEmpty=true with non-empty original or backup entries."
             }
@@ -1163,6 +1184,33 @@ function Resolve-PendingSyncRecoveryPlan {
                         $plan.WillLeaveValidTarget = $true
                         $plan.WillLeaveValidManifest = $false
                         $plan.Summary = "tier1_restore_empty_backup"
+                    } elseif (-not $hasTargetWasEmptyProp -and $txPhase -eq "tier1_moving_stage_to_target" -and
+                        (Get-JsonProp $tx "tier" "") -eq "tier1" -and $rawRunId -match '^[0-9a-f]{32}$' -and
+                        $txStage -ieq (Join-Path $TargetParent (".flow-video-director.stage." + $rawRunId)) -and
+                        $txBackup -ieq (Join-Path $TargetParent (".flow-video-director.backup." + $rawRunId)) -and
+                        (Test-EmptyTargetDirectory $txBackup) -and $stageExists -and
+                        (Test-ValidRestoredMirror -TargetPath $txStage -ExpectedEntries $ItemsToSync)) {
+                        foreach ($name in @("originalEntries", "backedUp", "installed", "restoredEntries")) {
+                            if ($null -ne $tx.PSObject.Properties[$name]) {
+                                throw "Refusing legacy Tier-1 recovery: unexpected journal field '$name'."
+                            }
+                        }
+                        foreach ($entry in (Get-ChildItem -LiteralPath $txStage -Force)) {
+                            if (-not $allowedSyncSet.Contains($entry.Name) -or
+                                [FlowPluginSyncNative]::IsReparsePoint($entry.FullName) -or
+                                $entry.PSIsContainer -ne (Test-Path -LiteralPath (Join-Path $SourceDir $entry.Name) -PathType Container)) {
+                                throw "Refusing legacy Tier-1 recovery: unexpected staging entry '$($entry.Name)'."
+                            }
+                        }
+                        # Persist the inferred origin before publishing so another interruption is recoverable.
+                        $state = @{ targetWasEmpty = $true }
+                        foreach ($prop in $tx.PSObject.Properties) { $state[$prop.Name] = $prop.Value }
+                        $plan.LegacyPublishState = $state
+                        $plan.JournalAction = "tier1_publish_first_install_stage"
+                        $plan.HandledBackup = $txBackup
+                        $plan.WillLeaveValidTarget = $true
+                        $plan.WillLeaveValidManifest = $true
+                        $plan.Summary = "tier1_publish_legacy_empty_target"
                     } else {
                         if (-not (Test-ValidPluginManifest -DirPath $txBackup)) {
                             throw "Interrupted Tier-1 backup '$txBackup' lacks valid flow-video-director plugin.json; refusing recovery."
@@ -1234,41 +1282,7 @@ function Resolve-PendingSyncRecoveryPlan {
                         Get-ChildItem -LiteralPath $txBackup -Force | ForEach-Object { $_.Name }
                     })
 
-                    $effectiveTargetWasEmpty = $false
-                    if ($txTargetWasEmptyExplicit) {
-                        $effectiveTargetWasEmpty = $txTargetWasEmpty
-                    } elseif ($hasOrigArray `
-                        -and ($txOrig.Count -eq 0) `
-                        -and ($txBackedUp.Count -eq 0) `
-                        -and ($txRestored.Count -eq 0) `
-                        -and ($diskBackupCheck.Count -eq 0) `
-                        -and $targetExistsDir) {
-                        [string[]]$invalidLegacyInst = @($txInstalled | Where-Object { -not $allowedSyncSet.Contains($_) })
-                        if ($invalidLegacyInst.Count -eq 0) {
-                            $legacyInstalledSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-                            foreach ($li in $txInstalled) { [void]$legacyInstalledSet.Add($li) }
-                            [string[]]$legacyTargetEntries = @(Get-ChildItem -LiteralPath $TargetFull -Force | ForEach-Object { $_.Name })
-                            [string[]]$legacyUnexpected = @($legacyTargetEntries | Where-Object { -not $legacyInstalledSet.Contains($_) })
-                            if ($legacyUnexpected.Count -eq 0) {
-                                $effectiveTargetWasEmpty = $true
-                            }
-                        }
-                    }
-
-                    if ($effectiveTargetWasEmpty) {
-                        [string[]]$nonSyncInstalled = @($txInstalled | Where-Object { -not $allowedSyncSet.Contains($_) })
-                        if ($nonSyncInstalled.Count -gt 0) {
-                            throw "Refusing Tier-2 empty-target recovery ($txPhase): journal installed entries ($($nonSyncInstalled -join ', ')) are outside distribution items."
-                        }
-                        if ($targetExistsDir) {
-                            $emptyOriginInstalledSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-                            foreach ($ei in $txInstalled) { [void]$emptyOriginInstalledSet.Add($ei) }
-                            [string[]]$currentTargetEntries = @(Get-ChildItem -LiteralPath $TargetFull -Force | ForEach-Object { $_.Name })
-                            [string[]]$unexpectedEntries = @($currentTargetEntries | Where-Object { -not $emptyOriginInstalledSet.Contains($_) })
-                            if ($unexpectedEntries.Count -gt 0) {
-                                throw "Rollback verification failed: pre-existing empty target '$TargetFull' contains unexpected entries ($($unexpectedEntries -join ', ')) outside journal installed list."
-                            }
-                        }
+                    if ($txTargetWasEmpty) {
                         $plan.JournalAction = "tier2_rollback"
                         $plan.HandledBackup = $txBackup
                         $plan.TxTargetWasEmpty = $true
@@ -1439,11 +1453,15 @@ function Invoke-PendingSyncRecovery {
             if (-not [string]::IsNullOrWhiteSpace($plan.TxStage)) { $staleToClean.Add($plan.TxStage) }
         }
         "tier1_publish_first_install_stage" {
+            if ($null -ne $plan.LegacyPublishState) {
+                Write-TxState -TxFilePath $TxFile -State $plan.LegacyPublishState
+            }
             Write-Host "[SYNC RECOVERY] Publishing interrupted first-install stage '$($plan.TxStage)' -> '$TargetFull'"
             Move-DirectoryWithRetry -SourcePath $plan.TxStage -DestinationPath $TargetFull -Attempts 5 -DelayMs 150
             if (-not (Test-ValidRestoredMirror -TargetPath $TargetFull -ExpectedEntries $ItemsToSync)) {
                 throw "First-install recovery verification failed for '$TargetFull'."
             }
+            if ($plan.HandledBackup) { $staleBackupsToClean.Add($plan.HandledBackup) }
         }
         "tier1_abort_first_install" {
             Write-Host "[SYNC RECOVERY] Clearing incomplete first-install stage '$($plan.TxStage)' before fresh install"
