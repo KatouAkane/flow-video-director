@@ -158,6 +158,40 @@ class HardwareTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "whitespace"):
                 fa.validate_ffconcat_manifest(unquoted_space)
 
+            # Time directives before the first file must be rejected (matches FFmpeg 'duration without file')
+            for directive, val in (("duration", "1"), ("inpoint", "0"), ("outpoint", "1")):
+                before_file = Path(tmp) / f"{directive}_before_file.ffconcat"
+                before_file.write_text(
+                    f"ffconcat version 1.0\n{directive} {val}\nfile '{png.as_posix()}'\n",
+                    encoding="utf-8",
+                )
+                with self.assertRaisesRegex(ValueError, f"{directive} without file"):
+                    fa.validate_ffconcat_manifest(before_file)
+
+            # Valid FFmpeg time duration syntaxes after file must be accepted
+            valid_times = Path(tmp) / "valid_times.ffconcat"
+            valid_times.write_text(
+                f"ffconcat version 1.0\n"
+                f"file '{png.as_posix()}'\nduration 00:00:01.500\n"
+                f"file '{png.as_posix()}'\nduration 01:02.5\n"
+                f"file '{png.as_posix()}'\nduration 1.5s\n"
+                f"file '{png.as_posix()}'\nduration 500ms\n"
+                f"file '{png.as_posix()}'\nduration 500000us\n"
+                f"file '{png.as_posix()}'\ninpoint 00:00:00.250\noutpoint 00:00:01.000\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(len(fa.validate_ffconcat_manifest(valid_times)), 6)
+
+            # Invalid FFmpeg time syntaxes must be rejected
+            for bad_time in ("00:00:60", "00:60:00", ".5", "1.5m", "'00:00:01.500'", "0", "-1"):
+                bad_tm = Path(tmp) / "bad_time.ffconcat"
+                bad_tm.write_text(
+                    f"ffconcat version 1.0\nfile '{png.as_posix()}'\nduration {bad_time}\n",
+                    encoding="utf-8",
+                )
+                with self.assertRaises(ValueError, msg=f"should reject duration {bad_time}"):
+                    fa.validate_ffconcat_manifest(bad_tm)
+
     @patch.object(fa, "resolve_tool", side_effect=lambda name: name)
     def test_assemble_resolution_fps_mix_and_making_of(self, resolver):
         with tempfile.TemporaryDirectory() as tmp:
@@ -358,3 +392,30 @@ class HardwareTests(unittest.TestCase):
                 ])
             self.assertEqual(rc, 0)
             self.assertTrue(mk_out.is_file() and mk_out.stat().st_size > 1000)
+
+            # Cross-check .ffconcat time directives against real local FFmpeg
+            dur_before = root / "dur_before.ffconcat"
+            dur_before.write_text(
+                f"ffconcat version 1.0\nduration 1\nfile '{clip_png.as_posix()}'\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "duration without file"):
+                fa.validate_ffconcat_manifest(dur_before)
+            ff_before = subprocess.run(
+                [ffmpeg, "-v", "error", "-f", "concat", "-safe", "0", "-i", str(dur_before), "-f", "null", "-"],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(ff_before.returncode, 0)
+            self.assertIn("duration without file", ff_before.stderr.lower())
+
+            hhmmss_manifest = root / "hhmmss.ffconcat"
+            hhmmss_manifest.write_text(
+                f"ffconcat version 1.0\nfile '{clip_png.as_posix()}'\nduration 00:00:01.500\nfile '{clip_png.as_posix()}'\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(len(fa.validate_ffconcat_manifest(hhmmss_manifest)), 2)
+            ff_hhmmss = subprocess.run(
+                [ffmpeg, "-v", "error", "-f", "concat", "-safe", "0", "-i", str(hhmmss_manifest), "-f", "null", "-"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(ff_hhmmss.returncode, 0, ff_hhmmss.stderr)

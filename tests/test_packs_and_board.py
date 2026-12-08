@@ -63,6 +63,8 @@ class PacksAndBoardTests(unittest.TestCase):
                 self.assertIn('card.hidden = true', js_text)
                 self.assertIn('card.style.display = "none"', js_text)
                 self.assertIn('[data-count="1"]', css_text)
+                self.assertIn("@container (max-height: 440px)", css_text)
+                self.assertIn("max(8.5cqh, 38px)", css_text)
 
     def test_sync_script_distributes_setup_and_validates_target(self):
         sync_text = (ROOT / "sync-plugin.ps1").read_text(encoding="utf-8")

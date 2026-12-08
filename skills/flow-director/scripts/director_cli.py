@@ -1,8 +1,10 @@
 """Flow Video Director command line entry point."""
 import argparse
 import json
+import os
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 
 if not __package__:
@@ -105,6 +107,7 @@ def main(argv=None):
         elif action == "export-draft":
             result = fast_assembler.export_jianying_draft_minimal(plan, read_json(args.clips), args.out)
         else:
+            final_out = quote_gate.output_path(args.out)
             if args.making_of:
                 cmd = fast_assembler.build_making_of_command(args.making_of, args.input, args.out, args.aspect_ratio)
             elif args.preview:
@@ -117,7 +120,22 @@ def main(argv=None):
                     fps=args.fps, mix_original=args.mix_original, aspect_ratio=args.aspect_ratio,
                     target_resolution=args.resolution,
                 )
-            subprocess.run(cmd, check=True)
+            if cmd and cmd[-1] == str(final_out) and not final_out.is_dir():
+                final_out.parent.mkdir(parents=True, exist_ok=True)
+                tmp_out = final_out.parent / f".fvd_tmp_{uuid.uuid4().hex}{final_out.suffix}"
+                try:
+                    subprocess.run([*cmd[:-1], str(tmp_out)], check=True)
+                    final_out = quote_gate.output_path(final_out)
+                    os.replace(tmp_out, final_out)
+                except BaseException:
+                    try:
+                        if tmp_out.exists():
+                            tmp_out.unlink()
+                    except OSError:
+                        pass
+                    raise
+            else:
+                subprocess.run(cmd, check=True)
             result = args.out
         print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
         return int(action == "qa-cutout" and not result["passed"])

@@ -2,9 +2,9 @@
 import json
 
 if __package__:
-    from .quote_gate import output_path
+    from .quote_gate import atomic_write_text, output_path
 else:
-    from quote_gate import output_path
+    from quote_gate import atomic_write_text, output_path
 
 
 def decide_compute_route(total_frames, estimated_vram_gb=2.2, requested_target="auto"):
@@ -77,6 +77,6 @@ def generate_colab_job_bundle(job_spec, out_dir):
     manifest = output_path(dest/"job_manifest.json")
     payload = json.dumps(job_spec, ensure_ascii=False, indent=2)
     dest.mkdir(parents=True, exist_ok=True)
-    manifest.write_text(payload, encoding="utf-8")
-    runner.write_text(RUNNER, encoding="utf-8")
+    atomic_write_text(manifest, payload, encoding="utf-8")
+    atomic_write_text(runner, RUNNER, encoding="utf-8")
     return dict(runner=str(runner), manifest=str(manifest))

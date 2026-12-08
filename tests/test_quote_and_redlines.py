@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -17,10 +18,13 @@ from support import ROOT, director_cli, example
 from scripts import clean_patch, colab_burst, fast_assembler, frame_qa
 from scripts.quote_gate import (
     assert_allowed_provider,
+    atomic_save_image,
+    atomic_write_text,
     compile_veo_prompt,
     compute_clean_ring_geometry,
     estimate_quote,
     forbidden_output_files,
+    has_visible_headline,
     output_path,
     render_director_board_html,
     validate_project_plan,
@@ -185,6 +189,141 @@ class QuoteTests(unittest.TestCase):
             self.assertEqual(hashlib.sha256(fake_cfg.read_bytes()).hexdigest(), before_sha)
             self.assertEqual(fake_cfg.read_bytes(), sentinel_bytes)
 
+    def test_output_hardlink_identity_and_atomic_write_protection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            fake_home = tmp_root / "fake_home"
+            fake_cfg = fake_home / ".gemini/config/config.json"
+            fake_cfg.parent.mkdir(parents=True, exist_ok=True)
+            cfg_bytes = b'{"host_hardlink_sentinel": true, "version": 1}\n'
+            fake_cfg.write_bytes(cfg_bytes)
+            cfg_sha = hashlib.sha256(cfg_bytes).hexdigest()
+
+            sentinel_file = tmp_root / "protected_sentinel.txt"
+            sentinel_bytes = b"SENTINEL_CONTENT_MUST_REMAIN_INTACT\n"
+            sentinel_file.write_bytes(sentinel_bytes)
+            sentinel_sha = hashlib.sha256(sentinel_bytes).hexdigest()
+
+            mirror = tmp_root / "installed_mirror" / "flow-video-director"
+            shutil.copytree(ROOT / "schemas", mirror / "schemas")
+            script_dir = mirror / "skills/flow-director/scripts"
+            script_dir.mkdir(parents=True, exist_ok=True)
+            installed_script = script_dir / "quote_gate.py"
+            shutil.copy2(ROOT / "skills/flow-director/scripts/quote_gate.py", installed_script)
+            spec = importlib.util.spec_from_file_location("installed_qg_hardlink_probe", installed_script)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+
+            out_zone = tmp_root / "outputs"
+            out_zone.mkdir()
+
+            def mk_hardlink(dst: Path, src: Path) -> Path:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                os.link(src, dst)
+                return dst
+
+            # Hardlinks to fake host config across distinct canonical paths for Python, Pillow, and external tools
+            hl_board = mk_hardlink(out_zone / "board_alias.html", fake_cfg)
+            hl_matte = mk_hardlink(out_zone / "matte_alias.jpg", fake_cfg)
+            hl_sheet = mk_hardlink(out_zone / "sheet_alias.jpg", fake_cfg)
+            hl_video = mk_hardlink(out_zone / "assemble_alias.mp4", fake_cfg)
+            hl_making = mk_hardlink(out_zone / "making_alias.mp4", fake_cfg)
+            hl_preview = mk_hardlink(out_zone / "preview_alias.mp4", fake_cfg)
+            hl_patch_dir = out_zone / "patch_out"
+            mk_hardlink(hl_patch_dir / "00.png", fake_cfg)
+            hl_colab_dir = out_zone / "colab_out"
+            mk_hardlink(hl_colab_dir / "colab_runner.py", fake_cfg)
+            hl_draft_dir = out_zone / "draft_out"
+            mk_hardlink(hl_draft_dir / "draft_meta_info.json", fake_cfg)
+            hl_upscale_dir = out_zone / "upscale_out"
+            mk_hardlink(hl_upscale_dir / "00.png", fake_cfg)
+
+            # Hardlinks to standalone sentinel file (tests nlink > 1 protection even outside host config path)
+            hl_sent_board = mk_hardlink(out_zone / "sentinel_board.html", sentinel_file)
+            hl_sent_img = mk_hardlink(out_zone / "sentinel_img.jpg", sentinel_file)
+            hl_sent_mp4 = mk_hardlink(out_zone / "sentinel_video.mp4", sentinel_file)
+
+            rgba_path = tmp_root / "cutout.png"
+            Image.new("RGBA", (32, 32), (10, 20, 30, 255)).save(rgba_path)
+            frames_dir = tmp_root / "frames"
+            frames_dir.mkdir()
+            frame_arr = np.full((64, 64, 3), 80, dtype=np.uint8)
+            Image.fromarray(frame_arr).save(frames_dir / "00.png")
+            base_path = tmp_root / "base.png"
+            Image.fromarray(frame_arr).save(base_path)
+
+            plan = example("live_wallpaper", approved=True)
+            quote = estimate_quote(plan)
+            clips = [{"shot_id": "W01_loop", "path": str(rgba_path)}]
+            plan_json = tmp_root / "plan.json"
+            plan_json.write_text(json.dumps(plan), encoding="utf-8")
+            clips_json = tmp_root / "clips.json"
+            clips_json.write_text(json.dumps(clips), encoding="utf-8")
+            job_json = tmp_root / "job.json"
+            job_json.write_text(json.dumps({"command": ["python", "a.py"]}), encoding="utf-8")
+
+            with patch.object(Path, "home", return_value=fake_home), \
+                 patch.dict(os.environ, {"USERPROFILE": str(fake_home)}), \
+                 patch.object(fast_assembler, "resolve_tool", side_effect=lambda name: name):
+                for fn in (
+                    lambda: output_path(hl_board),
+                    lambda: mod.output_path(hl_board),
+                    lambda: output_path(hl_sent_board),
+                    lambda: mod.output_path(hl_sent_board),
+                    lambda: render_director_board_html(plan, quote, hl_board),
+                    lambda: render_director_board_html(plan, quote, hl_sent_board),
+                    lambda: atomic_write_text(hl_board, "overwrite attempt"),
+                    lambda: atomic_save_image(Image.new("RGB", (8, 8)), hl_sent_img, format="JPEG"),
+                    lambda: frame_qa.audit_cutout_dark_matte(rgba_path, hl_matte),
+                    lambda: frame_qa.audit_cutout_dark_matte(rgba_path, hl_sent_img),
+                    lambda: frame_qa.build_contact_sheet_12([frame_arr], 24, hl_sheet),
+                    lambda: clean_patch.patch_frame_directory(frames_dir, base_path, hl_patch_dir),
+                    lambda: colab_burst.generate_colab_job_bundle({"command": ["python", "a.py"]}, hl_colab_dir),
+                    lambda: fast_assembler.export_jianying_draft_minimal(plan, clips, hl_draft_dir),
+                    lambda: fast_assembler.build_upscale_command(frames_dir, hl_upscale_dir, preview=False),
+                    lambda: fast_assembler.build_upscale_command("in.mp4", hl_preview, preview=True),
+                    lambda: fast_assembler.build_ffmpeg_assemble_command("in.mp4", hl_video, prefer_nvenc=False),
+                    lambda: fast_assembler.build_ffmpeg_assemble_command("in.mp4", hl_sent_mp4, prefer_nvenc=False),
+                    lambda: fast_assembler.build_making_of_command(str(rgba_path), "in.mp4", hl_making),
+                ):
+                    with self.assertRaisesRegex(ValueError, r"\[REDLINE_VIOLATION\]"):
+                        fn()
+
+                # CLI entrypoints must reject hardlink targets with exit code 2 without invoking external tools
+                with patch.object(director_cli.subprocess, "run") as mock_run:
+                    for argv in (
+                        ["board", "--plan", str(plan_json), "--out", str(hl_board)],
+                        ["qa-cutout", "--image", str(rgba_path), "--out", str(hl_matte)],
+                        ["qa-frames", "--video", "missing.mp4", "--fps", "24", "--contact-sheet", str(hl_sheet)],
+                        ["clean-patch", "--frames-dir", str(frames_dir), "--clean-base", str(base_path), "--out", str(hl_patch_dir)],
+                        ["colab-pack", "--job-spec", str(job_json), "--out", str(hl_colab_dir)],
+                        ["export-draft", "--plan", str(plan_json), "--clips", str(clips_json), "--out", str(hl_draft_dir)],
+                        ["assemble", "--input", "in.mp4", "--out", str(hl_video), "--cpu"],
+                        ["assemble", "--input", "in.mp4", "--out", str(hl_sent_mp4), "--cpu"],
+                    ):
+                        self.assertEqual(director_cli.main(argv), 2, f"CLI should reject {argv}")
+                    mock_run.assert_not_called()
+
+                # Normal single-link target writes atomically with zero leftover .fvd_tmp_* files
+                ok_board = out_zone / "clean_board.html"
+                render_director_board_html(plan, quote, ok_board)
+                render_director_board_html(plan, quote, ok_board)
+                self.assertTrue(ok_board.is_file())
+                self.assertEqual(list(out_zone.glob(".fvd_tmp_*")), [])
+
+                # Draft dir pre-validation must fail before writing draft_content.json when draft_meta_info.json is hardlinked
+                self.assertFalse((hl_draft_dir / "draft_content.json").exists())
+
+                if os.name == "nt":
+                    with self.assertRaisesRegex(ValueError, r"\[REDLINE_VIOLATION\]"):
+                        output_path(f"{out_zone / 'normal.html'}:ads")
+
+            # Fake host config and sentinel bytes/SHA-256 remain 100% intact
+            self.assertEqual(hashlib.sha256(fake_cfg.read_bytes()).hexdigest(), cfg_sha)
+            self.assertEqual(fake_cfg.read_bytes(), cfg_bytes)
+            self.assertEqual(hashlib.sha256(sentinel_file.read_bytes()).hexdigest(), sentinel_sha)
+            self.assertEqual(sentinel_file.read_bytes(), sentinel_bytes)
+
     def test_confirmation_threshold_and_200_cap(self):
         p = example(approved=True)
         shot = p["shots"][0]
@@ -291,9 +430,53 @@ class QuoteTests(unittest.TestCase):
         self.assertEqual(typo_then["required"], ["headline"])
         hl_spec = typo_then["properties"]["headline"]
         self.assertEqual(hl_spec["minLength"], 1)
-        self.assertIsNone(re.fullmatch(hl_spec["pattern"], ""))
-        self.assertIsNone(re.fullmatch(hl_spec["pattern"], "   \t\n"))
-        self.assertIsNotNone(re.fullmatch(hl_spec["pattern"], "MIT Open Source"))
+        schema_pattern = hl_spec["pattern"]
+        samples = [
+            ("", False),
+            (" ", False),
+            ("   \t\n\r ", False),
+            ("\u00a0", False),
+            ("\u3000", False),
+            ("\ufeff", False),
+            ("\u0085", False),
+            ("\ufeff\u0085 \t\n", False),
+            ("A", True),
+            ("MIT Open Source", True),
+            (" \ufeff可见标题\u0085 ", True),
+            ("Line 1\nLine 2", True),
+        ]
+        py_regex_results = []
+        runtime_results = []
+        for sample, expected in samples:
+            py_match = bool(re.fullmatch(schema_pattern, sample))
+            self.assertEqual(py_match, expected, f"Python schema regex mismatch on {sample!r}")
+            self.assertEqual(has_visible_headline(sample), expected, f"has_visible_headline mismatch on {sample!r}")
+            p_card = example("tvc_trailer", approved=True)
+            p_card["shots"][2]["typography"] = {"headline": sample}
+            runtime_ok = not any("typography.headline" in e for e in validate_project_plan(p_card))
+            self.assertEqual(runtime_ok, expected, f"validate_project_plan mismatch on {sample!r}")
+            py_regex_results.append(py_match)
+            runtime_results.append(runtime_ok)
+
+        node_bin = shutil.which("node")
+        if node_bin:
+            js_code = (
+                "const [pat, items] = JSON.parse(require('fs').readFileSync(0, 'utf8'));"
+                "const re = new RegExp(pat);"
+                "console.log(JSON.stringify(items.map(s => re.test(s))));"
+            )
+            res = subprocess.run(
+                [node_bin, "-e", js_code],
+                input=json.dumps([schema_pattern, [s for s, _ in samples]]),
+                text=True,
+                capture_output=True,
+                check=True,
+                timeout=15,
+            )
+            ecmascript_results = json.loads(res.stdout)
+            self.assertEqual(ecmascript_results, py_regex_results)
+            self.assertEqual(ecmascript_results, runtime_results)
+
         p = example()
         p["quote_budget"]["double_confirmed"] = "yes"
         p["shots"][0]["image_model"] = "invalid_model"

@@ -7,10 +7,10 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 if __package__:
-    from .quote_gate import output_path
+    from .quote_gate import atomic_save_image, output_path
     from .fast_assembler import resolve_tool
 else:
-    from quote_gate import output_path
+    from quote_gate import atomic_save_image, output_path
     from fast_assembler import resolve_tool
 
 
@@ -27,8 +27,7 @@ def audit_cutout_dark_matte(rgba_image_path, out_check_jpg=None, dark_bg_rgb=(17
     ratio = int(white.sum()) / count if count else 0.
     bg = Image.new("RGB", rgba.size, dark_bg_rgb)
     bg.paste(rgba, mask=rgba.getchannel("A"))
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    bg.save(dest, format="JPEG", quality=94)
+    atomic_save_image(bg, dest, format="JPEG", quality=94)
     return dict(passed=ratio <= halo_threshold, halo_ratio=ratio, edge_pixel_count=count,
                 edge_luma_mean=float((rgb[edge] @ [0.299, 0.587, 0.114]).mean()) if count else 0.)
 
@@ -101,9 +100,7 @@ def build_contact_sheet_12(frames, fps, out_jpg, cols=4, rows=3):
         label = f"#{idx:02} {idx/fps:.2f}s"
         draw.rectangle(draw.textbbox((x+3, y+2), label), fill="black")
         draw.text((x+3, y+2), label, fill="white")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    sheet.save(dest, format="JPEG", quality=95)
-    return dest
+    return atomic_save_image(sheet, dest, format="JPEG", quality=95)
 
 
 def extract_video_frames_ffmpeg(video_path, max_fps=None):

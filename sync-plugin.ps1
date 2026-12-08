@@ -37,6 +37,8 @@ public static class FlowPluginSyncNative {
     private const uint INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF;
     private const uint FILE_ATTRIBUTE_DIRECTORY = 0x00000010;
     private const uint FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400;
+    private const uint MOVEFILE_REPLACE_EXISTING = 0x00000001;
+    private const uint MOVEFILE_WRITE_THROUGH = 0x00000008;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct FILETIME {
@@ -86,12 +88,31 @@ public static class FlowPluginSyncNative {
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern uint GetFileAttributesW(string lpFileName);
 
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool MoveFileExW(
+        string lpExistingFileName,
+        string lpNewFileName,
+        uint dwFlags
+    );
+
     public static uint GetRawAttributes(string path) {
         return GetFileAttributesW(path);
     }
 
     public static bool IsInvalidAttributes(uint attrs) {
         return attrs == INVALID_FILE_ATTRIBUTES;
+    }
+
+    public static bool IsReparsePoint(string path) {
+        uint attrs = GetFileAttributesW(path);
+        return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+    }
+
+    public static void ReplaceFileAtomic(string sourcePath, string destinationPath) {
+        if (!MoveFileExW(sourcePath, destinationPath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            int err = Marshal.GetLastWin32Error();
+            throw new Win32Exception(err, "MoveFileExW failed moving '" + sourcePath + "' to '" + destinationPath + "' (Win32 error " + err + ").");
+        }
     }
 
     public static FlowPathIdentity GetPathIdentity(string path) {
@@ -239,6 +260,66 @@ function Get-RealAncestorChain {
     }
 }
 
+function Get-JsonProp {
+    param(
+        [object]$Obj,
+        [Parameter(Mandatory = $true)][string]$Name,
+        [object]$Default = $null
+    )
+    if ($null -eq $Obj) { return $Default }
+    $prop = $Obj.PSObject.Properties[$Name]
+    if ($null -eq $prop) { return $Default }
+    return $prop.Value
+}
+
+function ConvertTo-UniqueStringArray {
+    param([object]$Items)
+    $result = New-Object 'System.Collections.Generic.List[string]'
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    if ($null -ne $Items) {
+        foreach ($entry in @($Items)) {
+            if ($null -eq $entry) { continue }
+            $text = [string]$entry
+            if ([string]::IsNullOrWhiteSpace($text)) { continue }
+            if ($seen.Add($text)) {
+                $result.Add($text)
+            }
+        }
+    }
+    return $result.ToArray()
+}
+
+function Test-ValidPluginManifest {
+    param([Parameter(Mandatory = $true)][string]$DirPath)
+    if (-not (Test-Path -LiteralPath $DirPath -PathType Container)) { return $false }
+    if ([FlowPluginSyncNative]::IsReparsePoint($DirPath)) { return $false }
+    $pluginJson = Join-Path $DirPath "plugin.json"
+    if (-not (Test-Path -LiteralPath $pluginJson -PathType Leaf)) { return $false }
+    if ([FlowPluginSyncNative]::IsReparsePoint($pluginJson)) { return $false }
+    try {
+        $manifest = Get-Content -LiteralPath $pluginJson -Raw -Encoding UTF8 | ConvertFrom-Json
+        return ((Get-JsonProp -Obj $manifest -Name "name" -Default "") -eq "flow-video-director")
+    } catch {
+        return $false
+    }
+}
+
+function Test-ValidRestoredMirror {
+    param(
+        [Parameter(Mandatory = $true)][string]$TargetPath,
+        [string[]]$ExpectedEntries = @()
+    )
+    if (-not (Test-ValidPluginManifest -DirPath $TargetPath)) { return $false }
+    foreach ($entry in @($ExpectedEntries)) {
+        if (-not [string]::IsNullOrWhiteSpace($entry)) {
+            if (-not (Test-Path -LiteralPath (Join-Path $TargetPath $entry))) {
+                return $false
+            }
+        }
+    }
+    return $true
+}
+
 function Assert-ValidTargetDirectory {
     param(
         [Parameter(Mandatory = $true)][string]$CanonicalTarget,
@@ -260,6 +341,127 @@ function Assert-ValidTargetDirectory {
             }
         }
     }
+}
+
+function Write-TxState {
+    param(
+        [Parameter(Mandatory = $true)][string]$TxFilePath,
+        [Parameter(Mandatory = $true)][hashtable]$State
+    )
+    $parent = Split-Path -Parent $TxFilePath
+    if (-not (Test-Path -LiteralPath $parent)) {
+        New-Item -ItemType Directory -Path $parent -Force | Out-Null
+    }
+    $tmpPath = $TxFilePath + ".tmp." + [guid]::NewGuid().ToString("N")
+    $json = $State | ConvertTo-Json -Depth 6
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    try {
+        [System.IO.File]::WriteAllText($tmpPath, $json, $utf8NoBom)
+        [FlowPluginSyncNative]::ReplaceFileAtomic($tmpPath, $TxFilePath)
+    } catch {
+        if (Test-Path -LiteralPath $tmpPath) {
+            Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
+        }
+        throw
+    }
+}
+
+function Read-TxState {
+    param([Parameter(Mandatory = $true)][string]$TxFilePath)
+    if (-not (Test-Path -LiteralPath $TxFilePath -PathType Leaf)) { return $null }
+    if ([FlowPluginSyncNative]::IsReparsePoint($TxFilePath)) {
+        throw "Refusing to read transaction journal '$TxFilePath' because it is a reparse point."
+    }
+    try {
+        return (Get-Content -LiteralPath $TxFilePath -Raw -Encoding UTF8 | ConvertFrom-Json)
+    } catch {
+        throw "Corrupted sync transaction journal '$TxFilePath': $($_.Exception.Message)"
+    }
+}
+
+function Remove-TxState {
+    param([Parameter(Mandatory = $true)][string]$TxFilePath)
+    if (Test-Path -LiteralPath $TxFilePath -PathType Leaf) {
+        Remove-Item -LiteralPath $TxFilePath -Force -ErrorAction Stop
+    }
+}
+
+function Test-OwnedTempSibling {
+    param(
+        [Parameter(Mandatory = $true)][string]$CandidatePath,
+        [Parameter(Mandatory = $true)][string]$TargetParent,
+        [Parameter(Mandatory = $true)][string]$SourceDir,
+        [Parameter(Mandatory = $true)][string]$TargetFull,
+        [Parameter(Mandatory = $true)][string]$LeafRegex
+    )
+    if ([string]::IsNullOrWhiteSpace($CandidatePath)) { return $false }
+    try {
+        $norm = Resolve-NormalizedPath $CandidatePath
+    } catch {
+        return $false
+    }
+    $parent = Split-Path -Parent $norm
+    $leaf = Split-Path -Leaf $norm
+    if ($parent -ine (Resolve-NormalizedPath $TargetParent)) { return $false }
+    if ($leaf -notmatch $LeafRegex) { return $false }
+    if ((Test-PathOverlap -PathA $norm -PathB $SourceDir) -or (Test-PathOverlap -PathA $norm -PathB $TargetFull)) { return $false }
+    if ((Test-Path -LiteralPath $norm) -and [FlowPluginSyncNative]::IsReparsePoint($norm)) { return $false }
+    return $true
+}
+
+function Test-OwnedStagingPath {
+    param(
+        [string]$CandidatePath,
+        [string]$TargetParent,
+        [string]$SourceDir,
+        [string]$TargetFull
+    )
+    return Test-OwnedTempSibling `
+        -CandidatePath $CandidatePath `
+        -TargetParent $TargetParent `
+        -SourceDir $SourceDir `
+        -TargetFull $TargetFull `
+        -LeafRegex '^\.flow-video-director\.stage\.[0-9a-fA-F]{32}$'
+}
+
+function Test-OwnedBackupPath {
+    param(
+        [string]$CandidatePath,
+        [string]$TargetParent,
+        [string]$SourceDir,
+        [string]$TargetFull
+    )
+    return Test-OwnedTempSibling `
+        -CandidatePath $CandidatePath `
+        -TargetParent $TargetParent `
+        -SourceDir $SourceDir `
+        -TargetFull $TargetFull `
+        -LeafRegex '^\.flow-video-director\.backup\.[A-Za-z0-9._-]+$'
+}
+
+function Clear-ConfirmedStaleStages {
+    param(
+        [string[]]$StaleStages,
+        [Parameter(Mandatory = $true)][string]$TargetParent,
+        [Parameter(Mandatory = $true)][string]$SourceDir,
+        [Parameter(Mandatory = $true)][string]$TargetFull
+    )
+    $remaining = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($candidate in (ConvertTo-UniqueStringArray $StaleStages)) {
+        if (-not (Test-Path -LiteralPath $candidate)) { continue }
+        if (-not (Test-OwnedStagingPath -CandidatePath $candidate -TargetParent $TargetParent -SourceDir $SourceDir -TargetFull $TargetFull)) {
+            [Console]::Error.WriteLine("[SYNC CLEANUP SKIPPED] Refusing to remove unverified staging path '$candidate'.")
+            continue
+        }
+        try {
+            Remove-Item -LiteralPath $candidate -Recurse -Force -ErrorAction Stop
+            Write-Host "[SYNC CLEANUP] Removed stale staging directory: $candidate"
+        } catch {
+            [Console]::Error.WriteLine("[SYNC CLEANUP FAILED] Failed to remove stale staging directory '$candidate': $($_.Exception.Message)")
+            $remaining.Add($candidate)
+        }
+    }
+    return $remaining.ToArray()
 }
 
 function Move-DirectoryWithRetry {
@@ -313,6 +515,429 @@ function Get-TargetMutexName {
     } finally {
         $sha.Dispose()
     }
+}
+
+function Invoke-Tier2Rollback {
+    param(
+        [Parameter(Mandatory = $true)][string]$TargetFull,
+        [Parameter(Mandatory = $true)][string]$BackupDir,
+        [string]$StageDir,
+        [Parameter(Mandatory = $true)][string]$TxFile,
+        [Parameter(Mandatory = $true)][string]$TargetParent,
+        [Parameter(Mandatory = $true)][string]$SourceDir,
+        [Parameter(Mandatory = $true)][string]$RunId,
+        [string[]]$OriginalEntries = @(),
+        [string[]]$BackedUpNames = @(),
+        [string[]]$InstalledNames = @(),
+        [string[]]$StaleStages = @(),
+        [string]$OriginalErrorMessage = ""
+    )
+
+    [string[]]$origList = @(ConvertTo-UniqueStringArray $OriginalEntries)
+    [string[]]$diskBackupNames = @(if (Test-Path -LiteralPath $BackupDir -PathType Container) {
+        Get-ChildItem -LiteralPath $BackupDir -Force | ForEach-Object { $_.Name }
+    })
+    [string[]]$allBackupNames = @(ConvertTo-UniqueStringArray (@($BackedUpNames) + @($diskBackupNames)))
+    [string[]]$allInstalled = @(ConvertTo-UniqueStringArray $InstalledNames)
+    $backupSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($bn in $allBackupNames) { [void]$backupSet.Add($bn) }
+    $origSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($on in $origList) { [void]$origSet.Add($on) }
+
+    $withdrawDir = $StageDir
+    if ([string]::IsNullOrWhiteSpace($withdrawDir) `
+        -or (-not (Test-OwnedStagingPath -CandidatePath $withdrawDir -TargetParent $TargetParent -SourceDir $SourceDir -TargetFull $TargetFull))) {
+        $withdrawDir = Join-Path $TargetParent (".flow-video-director.stage." + [guid]::NewGuid().ToString("N"))
+    }
+    [string[]]$staleList = @(ConvertTo-UniqueStringArray $StaleStages)
+
+    Write-TxState -TxFilePath $TxFile -State @{
+        version         = 1
+        plugin          = "flow-video-director"
+        runId           = $RunId
+        target          = $TargetFull
+        tier            = "tier2"
+        phase           = "tier2_rollback"
+        stageDir        = $withdrawDir
+        backupDir       = $BackupDir
+        originalEntries = @($origList)
+        backedUp        = @($allBackupNames)
+        installed       = @($allInstalled)
+        staleStages     = @($staleList)
+    }
+
+    $withdrawErrors = New-Object 'System.Collections.Generic.List[string]'
+    $remainingInstalled = New-Object 'System.Collections.Generic.List[string]'
+
+    for ($i = $allInstalled.Count - 1; $i -ge 0; $i--) {
+        $name = $allInstalled[$i]
+        $tPath = Join-Path $TargetFull $name
+        if (-not (Test-Path -LiteralPath $tPath)) { continue }
+        $bPath = Join-Path $BackupDir $name
+        # Skip untouched original entries that were never moved into backup
+        if ((-not (Test-Path -LiteralPath $bPath)) -and $origSet.Contains($name) -and (-not $backupSet.Contains($name))) {
+            continue
+        }
+        try {
+            if (-not (Test-Path -LiteralPath $withdrawDir)) {
+                New-Item -ItemType Directory -Path $withdrawDir -Force | Out-Null
+            }
+            $sPath = Join-Path $withdrawDir $name
+            if (Test-Path -LiteralPath $sPath) {
+                $sPath = Join-Path $withdrawDir (".withdrawn." + [guid]::NewGuid().ToString("N") + "." + $name)
+            }
+            Move-EntryWithRetry -SourcePath $tPath -DestinationPath $sPath -Attempts 3 -DelayMs 100
+        } catch {
+            $withdrawErrors.Add("$name ($($_.Exception.Message))")
+            $remainingInstalled.Add($name)
+        }
+    }
+
+    $restoreErrors = New-Object 'System.Collections.Generic.List[string]'
+    $unrestored = New-Object 'System.Collections.Generic.List[string]'
+
+    for ($i = $allBackupNames.Count - 1; $i -ge 0; $i--) {
+        $name = $allBackupNames[$i]
+        $bPath = Join-Path $BackupDir $name
+        if (-not (Test-Path -LiteralPath $bPath)) { continue }
+        $tPath = Join-Path $TargetFull $name
+        try {
+            if (Test-Path -LiteralPath $tPath) {
+                throw "target path '$tPath' is still occupied"
+            }
+            Move-EntryWithRetry -SourcePath $bPath -DestinationPath $tPath -Attempts 3 -DelayMs 100
+        } catch {
+            $restoreErrors.Add("$name ($($_.Exception.Message))")
+            $unrestored.Add($name)
+        }
+    }
+
+    [string[]]$leftInBackup = @(if (Test-Path -LiteralPath $BackupDir -PathType Container) {
+        Get-ChildItem -LiteralPath $BackupDir -Force | ForEach-Object { $_.Name }
+    })
+    [string[]]$unrestoredArr = @(ConvertTo-UniqueStringArray (@($unrestored.ToArray()) + @($leftInBackup)))
+    [string[]]$remainingInstalledArr = @(ConvertTo-UniqueStringArray $remainingInstalled.ToArray())
+
+    if (($withdrawErrors.Count -gt 0) -or ($restoreErrors.Count -gt 0) -or ($leftInBackup.Count -gt 0)) {
+        Write-TxState -TxFilePath $TxFile -State @{
+            version         = 1
+            plugin          = "flow-video-director"
+            runId           = $RunId
+            target          = $TargetFull
+            tier            = "tier2"
+            phase           = "rollback_incomplete"
+            stageDir        = $withdrawDir
+            backupDir       = $BackupDir
+            originalEntries = @($origList)
+            backedUp        = @($leftInBackup)
+            installed       = @($remainingInstalledArr)
+            unrestoredItems = @($unrestoredArr)
+            staleStages     = @($staleList)
+        }
+
+        $parts = New-Object 'System.Collections.Generic.List[string]'
+        if (-not [string]::IsNullOrWhiteSpace($OriginalErrorMessage)) {
+            $parts.Add("Transactional sync failed ($OriginalErrorMessage); rollback incomplete.")
+        } else {
+            $parts.Add("Interrupted transaction rollback incomplete.")
+        }
+        if ($withdrawErrors.Count -gt 0) {
+            $parts.Add("Withdraw failures: $($withdrawErrors -join '; ').")
+        }
+        if ($restoreErrors.Count -gt 0) {
+            $parts.Add("Restore failures: $($restoreErrors -join '; ').")
+        }
+        if ($unrestoredArr.Count -gt 0) {
+            $parts.Add("Unrestored items: $($unrestoredArr -join ', ').")
+        }
+        $parts.Add("Backup preserved at: $BackupDir.")
+        $parts.Add("Release locked files and re-run sync-plugin.ps1 to complete recovery.")
+        [Console]::Error.WriteLine("[SYNC ROLLBACK INCOMPLETE] Unrestored items: $($unrestoredArr -join ', ') | Unwithdrawn items: $($remainingInstalledArr -join ', ') | Backup preserved at: $BackupDir")
+        return [pscustomobject]@{
+            Complete        = $false
+            ErrorMessage    = ($parts -join " ")
+            BackupPreserved = $true
+            StageDir        = $withdrawDir
+        }
+    }
+
+    if (-not (Test-ValidRestoredMirror -TargetPath $TargetFull -ExpectedEntries $origList)) {
+        $verifyMsg = "Rollback verification failed: restored mirror at '$TargetFull' is incomplete or lacks valid flow-video-director plugin.json. Backup preserved at: $BackupDir."
+        Write-TxState -TxFilePath $TxFile -State @{
+            version         = 1
+            plugin          = "flow-video-director"
+            runId           = $RunId
+            target          = $TargetFull
+            tier            = "tier2"
+            phase           = "rollback_incomplete"
+            stageDir        = $withdrawDir
+            backupDir       = $BackupDir
+            originalEntries = @($origList)
+            backedUp        = @($leftInBackup)
+            installed       = @($remainingInstalledArr)
+            unrestoredItems = @($unrestoredArr)
+            staleStages     = @($staleList)
+        }
+        return [pscustomobject]@{
+            Complete        = $false
+            ErrorMessage    = $verifyMsg
+            BackupPreserved = $true
+            StageDir        = $withdrawDir
+        }
+    }
+
+    if (Test-Path -LiteralPath $BackupDir) {
+        try {
+            Remove-Item -LiteralPath $BackupDir -Recurse -Force -ErrorAction Stop
+        } catch {
+            [Console]::Error.WriteLine("[SYNC CLEANUP FAILED] Failed to remove empty backup directory '$BackupDir': $($_.Exception.Message)")
+        }
+    }
+
+    return [pscustomobject]@{
+        Complete        = $true
+        ErrorMessage    = ""
+        BackupPreserved = $false
+        StageDir        = $withdrawDir
+    }
+}
+
+function Test-HasRecoverablePendingState {
+    param(
+        [Parameter(Mandatory = $true)][string]$TargetParent,
+        [Parameter(Mandatory = $true)][string]$CanonicalTarget,
+        [Parameter(Mandatory = $true)][string]$SourceDir
+    )
+    if (-not (Test-Path -LiteralPath $TargetParent -PathType Container)) { return $false }
+    $txFile = Join-Path $TargetParent ".flow-video-director.tx.json"
+    if (Test-Path -LiteralPath $txFile -PathType Leaf) {
+        try {
+            $tx = Read-TxState -TxFilePath $txFile
+            if ((Get-JsonProp $tx "plugin" "") -eq "flow-video-director" `
+                -and ((Get-JsonProp $tx "target" "") -ieq $CanonicalTarget)) {
+                $phase = [string](Get-JsonProp $tx "phase" "")
+                if ($phase -in @("tier1_moving_target_to_backup", "tier1_moving_stage_to_target", "tier1_verifying", "tier1_rollback_incomplete", "tier2_backing_up", "tier2_installing", "tier2_verifying", "tier2_rollback", "rollback_incomplete")) {
+                    return $true
+                }
+            }
+        } catch {
+            return $false
+        }
+    }
+    $backups = @(Get-ChildItem -LiteralPath $TargetParent -Force -Directory -Filter ".flow-video-director.backup.*" -ErrorAction SilentlyContinue)
+    foreach ($bk in $backups) {
+        if ((Test-OwnedBackupPath -CandidatePath $bk.FullName -TargetParent $TargetParent -SourceDir $SourceDir -TargetFull $CanonicalTarget) `
+            -and (Test-ValidPluginManifest -DirPath $bk.FullName)) {
+            return $true
+        }
+    }
+    return $false
+}
+
+function Invoke-PendingSyncRecovery {
+    param(
+        [Parameter(Mandatory = $true)][string]$TargetParent,
+        [Parameter(Mandatory = $true)][string]$TargetFull,
+        [Parameter(Mandatory = $true)][string]$SourceDir,
+        [Parameter(Mandatory = $true)][string]$TxFile,
+        [Parameter(Mandatory = $true)][string[]]$ItemsToSync
+    )
+
+    $staleToClean = New-Object 'System.Collections.Generic.List[string]'
+    $handledBackup = ""
+
+    $tx = Read-TxState -TxFilePath $TxFile
+    if ($null -ne $tx) {
+        $txPlugin = [string](Get-JsonProp $tx "plugin" "")
+        $txTarget = [string](Get-JsonProp $tx "target" "")
+        if (($txPlugin -ne "flow-video-director") -or ($txTarget -ine $TargetFull)) {
+            throw "Refusing recovery: transaction journal '$TxFile' belongs to plugin '$txPlugin' target '$txTarget' (expected '$TargetFull')."
+        }
+        $txRunId = [string](Get-JsonProp $tx "runId" ([guid]::NewGuid().ToString("N")))
+        $txPhase = [string](Get-JsonProp $tx "phase" "")
+        $txStage = [string](Get-JsonProp $tx "stageDir" "")
+        $txBackup = [string](Get-JsonProp $tx "backupDir" "")
+        [string[]]$txOrig = @(ConvertTo-UniqueStringArray (Get-JsonProp $tx "originalEntries" @()))
+        [string[]]$txBackedUp = @(ConvertTo-UniqueStringArray (Get-JsonProp $tx "backedUp" @()))
+        [string[]]$txInstalled = @(ConvertTo-UniqueStringArray (Get-JsonProp $tx "installed" @()))
+        [string[]]$txStale = @(ConvertTo-UniqueStringArray (Get-JsonProp $tx "staleStages" @()))
+
+        foreach ($s in $txStale) { $staleToClean.Add($s) }
+
+        switch ($txPhase) {
+            { $_ -in @("tier1_moving_target_to_backup", "tier1_moving_stage_to_target", "tier1_verifying", "tier1_rollback_incomplete") } {
+                $backupExists = (-not [string]::IsNullOrWhiteSpace($txBackup)) `
+                    -and (Test-Path -LiteralPath $txBackup -PathType Container) `
+                    -and (Test-OwnedBackupPath -CandidatePath $txBackup -TargetParent $TargetParent -SourceDir $SourceDir -TargetFull $TargetFull)
+                $targetExists = Test-Path -LiteralPath $TargetFull -PathType Container
+
+                if ((-not $targetExists) -and $backupExists) {
+                    if (-not (Test-ValidPluginManifest -DirPath $txBackup)) {
+                        throw "Interrupted Tier-1 backup '$txBackup' lacks valid flow-video-director plugin.json; refusing recovery."
+                    }
+                    Write-Host "[SYNC RECOVERY] Restoring interrupted Tier-1 mirror '$txBackup' -> '$TargetFull'"
+                    Move-DirectoryWithRetry -SourcePath $txBackup -DestinationPath $TargetFull -Attempts 5 -DelayMs 150
+                    if (-not (Test-ValidRestoredMirror -TargetPath $TargetFull)) {
+                        throw "Tier-1 recovery verification failed for '$TargetFull'."
+                    }
+                    $handledBackup = $txBackup
+                } elseif ($targetExists -and (Test-ValidRestoredMirror -TargetPath $TargetFull -ExpectedEntries $ItemsToSync)) {
+                    if ($backupExists) {
+                        Write-Host "[SYNC RECOVERY] Verified completed Tier-1 mirror at '$TargetFull'; removing obsolete backup '$txBackup'"
+                        Remove-Item -LiteralPath $txBackup -Recurse -Force -ErrorAction Stop
+                        $handledBackup = $txBackup
+                    }
+                } elseif ($targetExists -and (Test-ValidPluginManifest -DirPath $TargetFull) -and (-not $backupExists)) {
+                    # Interrupted before moving target to backup; target is intact
+                } else {
+                    throw "Unable to recover interrupted Tier-1 transaction ($txPhase): target='$TargetFull' exists=$targetExists, backup='$txBackup' exists=$backupExists."
+                }
+                if (-not [string]::IsNullOrWhiteSpace($txStage)) { $staleToClean.Add($txStage) }
+            }
+            { $_ -in @("tier2_backing_up", "tier2_installing", "tier2_verifying", "tier2_rollback", "rollback_incomplete") } {
+                $backupExists = (-not [string]::IsNullOrWhiteSpace($txBackup)) `
+                    -and (Test-Path -LiteralPath $txBackup -PathType Container) `
+                    -and (Test-OwnedBackupPath -CandidatePath $txBackup -TargetParent $TargetParent -SourceDir $SourceDir -TargetFull $TargetFull)
+
+                if (($txPhase -eq "tier2_verifying") -and (Test-ValidRestoredMirror -TargetPath $TargetFull -ExpectedEntries $ItemsToSync)) {
+                    if ($backupExists) {
+                        Write-Host "[SYNC RECOVERY] Verified completed Tier-2 mirror at '$TargetFull'; removing obsolete backup '$txBackup'"
+                        Remove-Item -LiteralPath $txBackup -Recurse -Force -ErrorAction Stop
+                    }
+                    $handledBackup = $txBackup
+                    if (-not [string]::IsNullOrWhiteSpace($txStage)) { $staleToClean.Add($txStage) }
+                } else {
+                    if ((-not (Test-Path -LiteralPath $TargetFull)) -and $backupExists -and (Test-ValidPluginManifest -DirPath $txBackup)) {
+                        Move-DirectoryWithRetry -SourcePath $txBackup -DestinationPath $TargetFull -Attempts 5 -DelayMs 150
+                        if (-not (Test-ValidRestoredMirror -TargetPath $TargetFull -ExpectedEntries $txOrig)) {
+                            throw "Tier-2 recovery verification failed for '$TargetFull'."
+                        }
+                        $handledBackup = $txBackup
+                        if (-not [string]::IsNullOrWhiteSpace($txStage)) { $staleToClean.Add($txStage) }
+                    } else {
+                        if (-not (Test-Path -LiteralPath $TargetFull)) {
+                            New-Item -ItemType Directory -Path $TargetFull -Force | Out-Null
+                        }
+                        Write-Host "[SYNC RECOVERY] Recovering interrupted Tier-2 transaction ($txPhase) from '$txBackup' -> '$TargetFull'"
+                        $rb = Invoke-Tier2Rollback `
+                            -TargetFull $TargetFull `
+                            -BackupDir $txBackup `
+                            -StageDir $txStage `
+                            -TxFile $TxFile `
+                            -TargetParent $TargetParent `
+                            -SourceDir $SourceDir `
+                            -RunId $txRunId `
+                            -OriginalEntries $txOrig `
+                            -BackedUpNames $txBackedUp `
+                            -InstalledNames $txInstalled `
+                            -StaleStages $staleToClean.ToArray()
+                        if (-not $rb.Complete) {
+                            throw $rb.ErrorMessage
+                        }
+                        $handledBackup = $txBackup
+                        if (-not [string]::IsNullOrWhiteSpace($txStage)) { $staleToClean.Add($txStage) }
+                        if (-not [string]::IsNullOrWhiteSpace($rb.StageDir)) { $staleToClean.Add($rb.StageDir) }
+                    }
+                }
+            }
+            { $_ -in @("staging", "cleanup_pending", "tier1_committed", "tier2_committed") } {
+                if ((-not [string]::IsNullOrWhiteSpace($txBackup)) `
+                    -and (Test-Path -LiteralPath $txBackup -PathType Container) `
+                    -and (Test-OwnedBackupPath -CandidatePath $txBackup -TargetParent $TargetParent -SourceDir $SourceDir -TargetFull $TargetFull) `
+                    -and (Test-ValidPluginManifest -DirPath $TargetFull)) {
+                    Remove-Item -LiteralPath $txBackup -Recurse -Force -ErrorAction Stop
+                    $handledBackup = $txBackup
+                }
+                if (-not [string]::IsNullOrWhiteSpace($txStage)) { $staleToClean.Add($txStage) }
+            }
+            default {
+                throw "Unknown transaction phase '$txPhase' in '$TxFile'."
+            }
+        }
+    }
+
+    # Fallback recovery for unjournaled interrupted backup directories on disk
+    $orphanBackups = @(
+        Get-ChildItem -LiteralPath $TargetParent -Force -Directory -Filter ".flow-video-director.backup.*" -ErrorAction SilentlyContinue |
+        Where-Object {
+            ($_.FullName -ine $handledBackup) `
+            -and (Test-OwnedBackupPath -CandidatePath $_.FullName -TargetParent $TargetParent -SourceDir $SourceDir -TargetFull $TargetFull)
+        }
+    )
+    if ($orphanBackups.Count -gt 1) {
+        $names = ($orphanBackups | ForEach-Object { $_.FullName }) -join ", "
+        throw "Multiple unjournaled backup directories found in '$TargetParent'; resolve manually before syncing: $names"
+    }
+    if ($orphanBackups.Count -eq 1) {
+        $orphanBackup = $orphanBackups[0].FullName
+        $backupHasManifest = Test-ValidPluginManifest -DirPath $orphanBackup
+        $targetHasManifest = Test-ValidPluginManifest -DirPath $TargetFull
+        if (-not $backupHasManifest -and -not $targetHasManifest) {
+            throw "Found unjournaled backup '$orphanBackup' without verifiable flow-video-director plugin.json; refusing automatic recovery."
+        }
+        if (-not (Test-Path -LiteralPath $TargetFull)) {
+            if (-not $backupHasManifest) {
+                throw "Target '$TargetFull' is absent and backup '$orphanBackup' lacks valid flow-video-director plugin.json."
+            }
+            Write-Host "[SYNC RECOVERY] Restoring unjournaled Tier-1 backup '$orphanBackup' -> '$TargetFull'"
+            Move-DirectoryWithRetry -SourcePath $orphanBackup -DestinationPath $TargetFull -Attempts 5 -DelayMs 150
+            if (-not (Test-ValidRestoredMirror -TargetPath $TargetFull)) {
+                throw "Unjournaled Tier-1 recovery verification failed for '$TargetFull'."
+            }
+        } else {
+            if (-not (Test-Path -LiteralPath $TargetFull -PathType Container)) {
+                throw "Target '$TargetFull' exists and is not a directory during backup recovery."
+            }
+            [string[]]$backupEntries = @(Get-ChildItem -LiteralPath $orphanBackup -Force | ForEach-Object { $_.Name })
+            [string[]]$targetEntries = @(Get-ChildItem -LiteralPath $TargetFull -Force | ForEach-Object { $_.Name })
+            [string[]]$collided = @($backupEntries | Where-Object { Test-Path -LiteralPath (Join-Path $TargetFull $_) })
+            [string[]]$expectedAll = @(ConvertTo-UniqueStringArray (@($backupEntries) + @($targetEntries)))
+            $orphanRunId = [guid]::NewGuid().ToString("N")
+            $orphanWithdrawStage = Join-Path $TargetParent (".flow-video-director.stage." + $orphanRunId)
+
+            Write-Host "[SYNC RECOVERY] Restoring unjournaled Tier-2 backup '$orphanBackup' -> '$TargetFull'"
+            $rb = Invoke-Tier2Rollback `
+                -TargetFull $TargetFull `
+                -BackupDir $orphanBackup `
+                -StageDir $orphanWithdrawStage `
+                -TxFile $TxFile `
+                -TargetParent $TargetParent `
+                -SourceDir $SourceDir `
+                -RunId $orphanRunId `
+                -OriginalEntries $expectedAll `
+                -BackedUpNames $backupEntries `
+                -InstalledNames $collided `
+                -StaleStages $staleToClean.ToArray()
+            if (-not $rb.Complete) {
+                throw $rb.ErrorMessage
+            }
+            if (-not [string]::IsNullOrWhiteSpace($rb.StageDir)) { $staleToClean.Add($rb.StageDir) }
+        }
+    }
+
+    [string[]]$remainingStale = @(Clear-ConfirmedStaleStages `
+        -StaleStages $staleToClean.ToArray() `
+        -TargetParent $TargetParent `
+        -SourceDir $SourceDir `
+        -TargetFull $TargetFull)
+
+    if ($remainingStale.Count -gt 0) {
+        Write-TxState -TxFilePath $TxFile -State @{
+            version     = 1
+            plugin      = "flow-video-director"
+            runId       = [guid]::NewGuid().ToString("N")
+            target      = $TargetFull
+            tier        = "cleanup"
+            phase       = "cleanup_pending"
+            stageDir    = ""
+            backupDir   = ""
+            staleStages = @($remainingStale)
+        }
+    } else {
+        Remove-TxState -TxFilePath $TxFile
+    }
+
+    return $remainingStale
 }
 
 $SourceDirRaw = Resolve-NormalizedPath (Split-Path -Parent $MyInvocation.MyCommand.Path)
@@ -375,7 +1000,6 @@ foreach ($candidate in @($TargetFullRaw, $TargetFull)) {
         throw "Refusing to sync: TargetDir leaf name must be 'flow-video-director', got '$leaf' ($candidate)."
     }
 }
-Assert-ValidTargetDirectory -CanonicalTarget $TargetFull -DisplayTarget $TargetFullRaw
 
 foreach ($item in $ItemsToSync) {
     $srcCheck = Join-Path $SourceDir $item
@@ -384,25 +1008,37 @@ foreach ($item in $ItemsToSync) {
     }
 }
 
-Write-Host "[flow-video-director sync] Source : $SourceDir"
-Write-Host "[flow-video-director sync] Target : $TargetFull"
-
+$TargetParent = Split-Path -Parent $TargetFull
 if ($DryRun) {
+    if (-not (Test-HasRecoverablePendingState -TargetParent $TargetParent -CanonicalTarget $TargetFull -SourceDir $SourceDir)) {
+        Assert-ValidTargetDirectory -CanonicalTarget $TargetFull -DisplayTarget $TargetFullRaw
+    } else {
+        Write-Host "[DRY RUN] Pending interrupted sync transaction detected; real run will recover under lock before mirroring."
+    }
+    Write-Host "[flow-video-director sync] Source : $SourceDir"
+    Write-Host "[flow-video-director sync] Target : $TargetFull"
     Write-Host "[DRY RUN] Validated real directory identity & target safety. Would mirror: $($ItemsToSync -join ', ')"
     exit 0
 }
 
-# Mutual exclusion per canonical target + atomic whole-directory swap with rollback
-$TargetParent = Split-Path -Parent $TargetFull
+Write-Host "[flow-video-director sync] Source : $SourceDir"
+Write-Host "[flow-video-director sync] Target : $TargetFull"
+
+# Mutual exclusion per canonical target + persistent transaction recovery + atomic swap with rollback
 $mutexName = Get-TargetMutexName -CanonicalTarget $TargetFull
 $mutex = New-Object System.Threading.Mutex($false, $mutexName)
 $mutexAcquired = $false
 $lockStream = $null
 $lockFile = $null
+$TxFile = $null
 $StageDir = $null
 $BackupDir = $null
+$runId = $null
 $movedOldToBackup = $false
 $movedStageToTarget = $false
+$txPreserved = $false
+$txOwnedByCurrentRun = $false
+$carriedStaleStages = @()
 
 try {
     try {
@@ -428,8 +1064,9 @@ try {
     } catch {
         throw "Refusing concurrent sync: unable to acquire exclusive lock file '$lockFile': $($_.Exception.Message)"
     }
+    $TxFile = Join-Path $TargetParent ".flow-video-director.tx.json"
 
-    # Re-validate target identity & manifest under lock to prevent TOCTOU races
+    # Re-validate target identity & overlap under lock to prevent TOCTOU races
     $LockedTargetInfo = Get-RealAncestorChain -PathValue $TargetFull
     if ($LockedTargetInfo.TargetIsReparsePoint) {
         throw "Refusing to sync: TargetDir '$TargetFull' became a symlink or junction."
@@ -439,11 +1076,34 @@ try {
         -or (Test-PathOverlap -PathA $SourceDir -PathB $LockedTargetInfo.CanonicalPath)) {
         throw "Refusing to sync: TargetDir '$TargetFull' overlaps SourceDir '$SourceDir' under lock."
     }
+
+    # Step 1 under lock: identify & recover any interrupted transaction and sweep confirmed stale stages BEFORE target validation
+    [string[]]$carriedStaleStages = @(Invoke-PendingSyncRecovery `
+        -TargetParent $TargetParent `
+        -TargetFull $TargetFull `
+        -SourceDir $SourceDir `
+        -TxFile $TxFile `
+        -ItemsToSync $ItemsToSync)
+
+    # Step 2 under lock: validate deployment target directory after recovery
     Assert-ValidTargetDirectory -CanonicalTarget $TargetFull -DisplayTarget $TargetFull
 
     $runId = [guid]::NewGuid().ToString("N")
     $StageDir = Join-Path $TargetParent (".flow-video-director.stage." + $runId)
     $BackupDir = Join-Path $TargetParent (".flow-video-director.backup." + $runId)
+
+    Write-TxState -TxFilePath $TxFile -State @{
+        version     = 1
+        plugin      = "flow-video-director"
+        runId       = $runId
+        target      = $TargetFull
+        tier        = "staging"
+        phase       = "staging"
+        stageDir    = $StageDir
+        backupDir   = $BackupDir
+        staleStages = @($carriedStaleStages)
+    }
+    $txOwnedByCurrentRun = $true
 
     New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
     foreach ($item in $ItemsToSync) {
@@ -466,18 +1126,42 @@ try {
             throw "Staging verification failed: '$item' missing in $StageDir"
         }
     }
-    $stageManifest = Get-Content -LiteralPath (Join-Path $StageDir "plugin.json") -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($stageManifest.name -ne "flow-video-director") {
-        throw "Staging verification failed: unexpected plugin.json name '$($stageManifest.name)'."
+    if (-not (Test-ValidPluginManifest -DirPath $StageDir)) {
+        throw "Staging verification failed: invalid plugin.json under $StageDir."
     }
 
-    # Swap: prefer atomic whole-directory rename; if host holds a watch handle on $TargetFull itself,
-    # fall back to transactional child-entry swap (move all old entries to $BackupDir, move staged entries in, full rollback on error).
+    # Swap: prefer atomic whole-directory rename (Tier-1); if host holds a watch handle on $TargetFull itself,
+    # fall back to persistent transactional child-entry swap (Tier-2).
     if (-not (Test-Path -LiteralPath $TargetFull)) {
+        Write-TxState -TxFilePath $TxFile -State @{
+            version     = 1
+            plugin      = "flow-video-director"
+            runId       = $runId
+            target      = $TargetFull
+            tier        = "tier1"
+            phase       = "tier1_moving_stage_to_target"
+            stageDir    = $StageDir
+            backupDir   = ""
+            staleStages = @($carriedStaleStages)
+        }
         Move-DirectoryWithRetry -SourcePath $StageDir -DestinationPath $TargetFull -Attempts 3 -DelayMs 100
+        if (-not (Test-ValidRestoredMirror -TargetPath $TargetFull -ExpectedEntries $ItemsToSync)) {
+            throw "Post-swap verification failed for fresh target '$TargetFull'."
+        }
         $movedStageToTarget = $true
     } else {
         $wholeDirBlocked = $false
+        Write-TxState -TxFilePath $TxFile -State @{
+            version     = 1
+            plugin      = "flow-video-director"
+            runId       = $runId
+            target      = $TargetFull
+            tier        = "tier1"
+            phase       = "tier1_moving_target_to_backup"
+            stageDir    = $StageDir
+            backupDir   = $BackupDir
+            staleStages = @($carriedStaleStages)
+        }
         try {
             Move-DirectoryWithRetry -SourcePath $TargetFull -DestinationPath $BackupDir -Attempts 2 -DelayMs 80
             $movedOldToBackup = $true
@@ -486,80 +1170,259 @@ try {
         }
 
         if ($movedOldToBackup) {
+            Write-TxState -TxFilePath $TxFile -State @{
+                version     = 1
+                plugin      = "flow-video-director"
+                runId       = $runId
+                target      = $TargetFull
+                tier        = "tier1"
+                phase       = "tier1_moving_stage_to_target"
+                stageDir    = $StageDir
+                backupDir   = $BackupDir
+                staleStages = @($carriedStaleStages)
+            }
             try {
                 Move-DirectoryWithRetry -SourcePath $StageDir -DestinationPath $TargetFull -Attempts 3 -DelayMs 100
+                Write-TxState -TxFilePath $TxFile -State @{
+                    version     = 1
+                    plugin      = "flow-video-director"
+                    runId       = $runId
+                    target      = $TargetFull
+                    tier        = "tier1"
+                    phase       = "tier1_verifying"
+                    stageDir    = $StageDir
+                    backupDir   = $BackupDir
+                    staleStages = @($carriedStaleStages)
+                }
+                if (-not (Test-ValidRestoredMirror -TargetPath $TargetFull -ExpectedEntries $ItemsToSync)) {
+                    throw "Post-swap verification failed: '$TargetFull' is missing required plugin entries."
+                }
                 $movedStageToTarget = $true
             } catch {
                 $swapError = $_
                 if ((Test-Path -LiteralPath $BackupDir) -and (-not (Test-Path -LiteralPath $TargetFull))) {
                     try {
                         Move-DirectoryWithRetry -SourcePath $BackupDir -DestinationPath $TargetFull -Attempts 5 -DelayMs 150
+                        if (-not (Test-ValidRestoredMirror -TargetPath $TargetFull)) {
+                            throw "Restored Tier-1 mirror failed verification."
+                        }
                         $movedOldToBackup = $false
                     } catch {
-                        throw "Sync swap failed ($($swapError.Exception.Message)) and rollback from '$BackupDir' also failed ($($_.Exception.Message))."
+                        $txPreserved = $true
+                        Write-TxState -TxFilePath $TxFile -State @{
+                            version     = 1
+                            plugin      = "flow-video-director"
+                            runId       = $runId
+                            target      = $TargetFull
+                            tier        = "tier1"
+                            phase       = "tier1_rollback_incomplete"
+                            stageDir    = $StageDir
+                            backupDir   = $BackupDir
+                            staleStages = @($carriedStaleStages)
+                        }
+                        [Console]::Error.WriteLine("[SYNC ROLLBACK INCOMPLETE] Backup preserved at: $BackupDir")
+                        throw "Sync swap failed ($($swapError.Exception.Message)) and rollback from '$BackupDir' also failed ($($_.Exception.Message)). Backup preserved at: $BackupDir."
                     }
                 }
                 throw $swapError
             }
             if ($movedStageToTarget -and $movedOldToBackup -and (Test-Path -LiteralPath $BackupDir)) {
-                Remove-Item -LiteralPath $BackupDir -Recurse -Force -ErrorAction SilentlyContinue
+                try {
+                    Remove-Item -LiteralPath $BackupDir -Recurse -Force -ErrorAction Stop
+                } catch {
+                    [Console]::Error.WriteLine("[SYNC CLEANUP FAILED] Failed to remove obsolete backup directory '$BackupDir': $($_.Exception.Message)")
+                }
             }
         } elseif ($wholeDirBlocked) {
             New-Item -ItemType Directory -Path $BackupDir -Force | Out-Null
-            $backedUp = New-Object 'System.Collections.Generic.List[object]'
-            $installed = New-Object 'System.Collections.Generic.List[object]'
+            $existingItems = @(Get-ChildItem -LiteralPath $TargetFull -Force)
+            $originalEntries = @($existingItems | ForEach-Object { $_.Name })
+            $backedUp = New-Object 'System.Collections.Generic.List[string]'
+            $installed = New-Object 'System.Collections.Generic.List[string]'
+
+            Write-TxState -TxFilePath $TxFile -State @{
+                version         = 1
+                plugin          = "flow-video-director"
+                runId           = $runId
+                target          = $TargetFull
+                tier            = "tier2"
+                phase           = "tier2_backing_up"
+                stageDir        = $StageDir
+                backupDir       = $BackupDir
+                originalEntries = @($originalEntries)
+                backedUp        = @()
+                installed       = @()
+                staleStages     = @($carriedStaleStages)
+            }
+
             try {
-                foreach ($existing in @(Get-ChildItem -LiteralPath $TargetFull -Force)) {
+                foreach ($existing in $existingItems) {
                     $bPath = Join-Path $BackupDir $existing.Name
+                    $backedUp.Add($existing.Name)
+                    Write-TxState -TxFilePath $TxFile -State @{
+                        version         = 1
+                        plugin          = "flow-video-director"
+                        runId           = $runId
+                        target          = $TargetFull
+                        tier            = "tier2"
+                        phase           = "tier2_backing_up"
+                        stageDir        = $StageDir
+                        backupDir       = $BackupDir
+                        originalEntries = @($originalEntries)
+                        backedUp        = @($backedUp.ToArray())
+                        installed       = @()
+                        staleStages     = @($carriedStaleStages)
+                    }
                     Move-EntryWithRetry -SourcePath $existing.FullName -DestinationPath $bPath -Attempts 2 -DelayMs 80
-                    $backedUp.Add([pscustomobject]@{ Name = $existing.Name; TargetPath = $existing.FullName; BackupPath = $bPath })
                 }
+
+                Write-TxState -TxFilePath $TxFile -State @{
+                    version         = 1
+                    plugin          = "flow-video-director"
+                    runId           = $runId
+                    target          = $TargetFull
+                    tier            = "tier2"
+                    phase           = "tier2_installing"
+                    stageDir        = $StageDir
+                    backupDir       = $BackupDir
+                    originalEntries = @($originalEntries)
+                    backedUp        = @($backedUp.ToArray())
+                    installed       = @()
+                    staleStages     = @($carriedStaleStages)
+                }
+
                 foreach ($item in $ItemsToSync) {
                     $sPath = Join-Path $StageDir $item
                     $dPath = Join-Path $TargetFull $item
-                    Move-EntryWithRetry -SourcePath $sPath -DestinationPath $dPath -Attempts 3 -DelayMs 100
-                    $installed.Add([pscustomobject]@{ Name = $item; TargetPath = $dPath; StagePath = $sPath })
-                }
-                foreach ($item in $ItemsToSync) {
-                    if (-not (Test-Path -LiteralPath (Join-Path $TargetFull $item))) {
-                        throw "Post-swap verification failed: '$item' missing in $TargetFull"
+                    $installed.Add($item)
+                    Write-TxState -TxFilePath $TxFile -State @{
+                        version         = 1
+                        plugin          = "flow-video-director"
+                        runId           = $runId
+                        target          = $TargetFull
+                        tier            = "tier2"
+                        phase           = "tier2_installing"
+                        stageDir        = $StageDir
+                        backupDir       = $BackupDir
+                        originalEntries = @($originalEntries)
+                        backedUp        = @($backedUp.ToArray())
+                        installed       = @($installed.ToArray())
+                        staleStages     = @($carriedStaleStages)
                     }
+                    Move-EntryWithRetry -SourcePath $sPath -DestinationPath $dPath -Attempts 3 -DelayMs 100
+                }
+
+                Write-TxState -TxFilePath $TxFile -State @{
+                    version         = 1
+                    plugin          = "flow-video-director"
+                    runId           = $runId
+                    target          = $TargetFull
+                    tier            = "tier2"
+                    phase           = "tier2_verifying"
+                    stageDir        = $StageDir
+                    backupDir       = $BackupDir
+                    originalEntries = @($originalEntries)
+                    backedUp        = @($backedUp.ToArray())
+                    installed       = @($installed.ToArray())
+                    staleStages     = @($carriedStaleStages)
+                }
+
+                if (-not (Test-ValidRestoredMirror -TargetPath $TargetFull -ExpectedEntries $ItemsToSync)) {
+                    throw "Post-swap verification failed: '$TargetFull' is missing required plugin entries."
                 }
                 $movedStageToTarget = $true
             } catch {
                 $txError = $_
-                for ($i = $installed.Count - 1; $i -ge 0; $i--) {
-                    $rec = $installed[$i]
-                    if (Test-Path -LiteralPath $rec.TargetPath) {
-                        try {
-                            Move-EntryWithRetry -SourcePath $rec.TargetPath -DestinationPath $rec.StagePath -Attempts 5 -DelayMs 120
-                        } catch {}
-                    }
-                }
-                for ($i = $backedUp.Count - 1; $i -ge 0; $i--) {
-                    $rec = $backedUp[$i]
-                    if (Test-Path -LiteralPath $rec.BackupPath) {
-                        try {
-                            Move-EntryWithRetry -SourcePath $rec.BackupPath -DestinationPath $rec.TargetPath -Attempts 5 -DelayMs 120
-                        } catch {
-                            throw "Transactional sync failed ($($txError.Exception.Message)) and rollback of '$($rec.Name)' failed ($($_.Exception.Message))."
-                        }
-                    }
-                }
-                if (Test-Path -LiteralPath $BackupDir) {
-                    Remove-Item -LiteralPath $BackupDir -Recurse -Force -ErrorAction SilentlyContinue
+                $rb = Invoke-Tier2Rollback `
+                    -TargetFull $TargetFull `
+                    -BackupDir $BackupDir `
+                    -StageDir $StageDir `
+                    -TxFile $TxFile `
+                    -TargetParent $TargetParent `
+                    -SourceDir $SourceDir `
+                    -RunId $runId `
+                    -OriginalEntries $originalEntries `
+                    -BackedUpNames $backedUp.ToArray() `
+                    -InstalledNames $installed.ToArray() `
+                    -StaleStages $carriedStaleStages `
+                    -OriginalErrorMessage $txError.Exception.Message
+                if (-not $rb.Complete) {
+                    $txPreserved = $true
+                    throw $rb.ErrorMessage
                 }
                 throw $txError
             }
+
             if ($movedStageToTarget -and (Test-Path -LiteralPath $BackupDir)) {
-                Remove-Item -LiteralPath $BackupDir -Recurse -Force -ErrorAction SilentlyContinue
+                try {
+                    Remove-Item -LiteralPath $BackupDir -Recurse -Force -ErrorAction Stop
+                } catch {
+                    [Console]::Error.WriteLine("[SYNC CLEANUP FAILED] Failed to remove obsolete backup directory '$BackupDir': $($_.Exception.Message)")
+                }
             }
         }
     }
 } finally {
-    if ($StageDir -and (Test-Path -LiteralPath $StageDir)) {
-        Remove-Item -LiteralPath $StageDir -Recurse -Force -ErrorAction SilentlyContinue
+    $finalStale = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($s in @($carriedStaleStages)) {
+        if (-not [string]::IsNullOrWhiteSpace($s) -and (Test-Path -LiteralPath $s)) {
+            $finalStale.Add($s)
+        }
     }
+
+    if ($StageDir -and (Test-Path -LiteralPath $StageDir)) {
+        try {
+            Remove-Item -LiteralPath $StageDir -Recurse -Force -ErrorAction Stop
+        } catch {
+            $finalStale.Add($StageDir)
+            [Console]::Error.WriteLine("[SYNC CLEANUP FAILED] Failed to remove staging directory '$StageDir': $($_.Exception.Message). Recorded for cleanup on next locked sync.")
+        }
+    }
+
+    if ($TxFile -and $txOwnedByCurrentRun) {
+        [string[]]$finalStaleArr = @(ConvertTo-UniqueStringArray $finalStale.ToArray())
+        if ($txPreserved) {
+            if ($finalStaleArr.Count -gt 0) {
+                try {
+                    $cur = Read-TxState -TxFilePath $TxFile
+                    if ($null -ne $cur) {
+                        [string[]]$mergedStale = @(ConvertTo-UniqueStringArray (@(Get-JsonProp $cur "staleStages" @()) + @($finalStaleArr)))
+                        $stateMap = @{}
+                        foreach ($prop in $cur.PSObject.Properties) {
+                            $stateMap[$prop.Name] = $prop.Value
+                        }
+                        $stateMap["staleStages"] = @($mergedStale)
+                        Write-TxState -TxFilePath $TxFile -State $stateMap
+                    }
+                } catch {
+                    [Console]::Error.WriteLine("[SYNC CLEANUP FAILED] Unable to record stale staging path in '$TxFile': $($_.Exception.Message)")
+                }
+            }
+        } elseif ($finalStaleArr.Count -gt 0) {
+            try {
+                Write-TxState -TxFilePath $TxFile -State @{
+                    version     = 1
+                    plugin      = "flow-video-director"
+                    runId       = if ($runId) { $runId } else { [guid]::NewGuid().ToString("N") }
+                    target      = $TargetFull
+                    tier        = "cleanup"
+                    phase       = "cleanup_pending"
+                    stageDir    = ""
+                    backupDir   = ""
+                    staleStages = @($finalStaleArr)
+                }
+            } catch {
+                [Console]::Error.WriteLine("[SYNC CLEANUP FAILED] Unable to persist stale staging journal '$TxFile': $($_.Exception.Message)")
+            }
+        } else {
+            try {
+                Remove-TxState -TxFilePath $TxFile
+            } catch {
+                [Console]::Error.WriteLine("[SYNC CLEANUP FAILED] Unable to remove transaction journal '$TxFile': $($_.Exception.Message)")
+            }
+        }
+    }
+
     if ($lockStream) {
         try { $lockStream.Close() } catch {}
         try { $lockStream.Dispose() } catch {}

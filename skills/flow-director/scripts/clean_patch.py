@@ -1,4 +1,5 @@
 """Restore a locked-camera corner from a registered clean reference."""
+import os
 from pathlib import Path
 
 import numpy as np
@@ -8,6 +9,7 @@ if __package__:
     from .quote_gate import (
         DEFAULT_PATCH_FEATHER_PX,
         DEFAULT_PATCH_RING_PX,
+        atomic_save_image,
         compute_clean_ring_geometry,
         output_path,
     )
@@ -15,6 +17,7 @@ else:
     from quote_gate import (
         DEFAULT_PATCH_FEATHER_PX,
         DEFAULT_PATCH_RING_PX,
+        atomic_save_image,
         compute_clean_ring_geometry,
         output_path,
     )
@@ -65,17 +68,18 @@ def apply_clean_base_patch(frame_rgb, clean_base_rgb, box_norm=BOX,
 def patch_frame_directory(frames_dir, clean_base_path, out_dir, box_norm=BOX, feather_px=12):
     dest = output_path(out_dir)
     source = Path(frames_dir).resolve()
-    if dest == source:
+    if dest == source or (dest.exists() and source.exists() and os.path.samefile(dest, source)):
         raise ValueError("Choose a separate output directory")
     with Image.open(clean_base_path) as im:
         base = np.array(im.convert("RGB"))
     paths = sorted(p for p in source.iterdir() if p.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".bmp"})
     if not paths:
         raise ValueError("No input frames")
+    targets = [output_path(dest / path.name) for path in paths]
     dest.mkdir(parents=True, exist_ok=True)
-    for path in paths:
+    for path, target in zip(paths, targets):
         with Image.open(path) as im:
             frame = np.asarray(im.convert("RGB"))
         patched = apply_clean_base_patch(frame, base, box_norm, feather_px)
-        Image.fromarray(patched).save(output_path(dest/path.name))
+        atomic_save_image(Image.fromarray(patched), target)
     return dest

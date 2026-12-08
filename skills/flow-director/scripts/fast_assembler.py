@@ -9,9 +9,9 @@ import uuid
 from pathlib import Path
 
 if __package__:
-    from .quote_gate import output_path, validate_project_plan
+    from .quote_gate import atomic_write_text, output_path, validate_project_plan
 else:
-    from quote_gate import output_path, validate_project_plan
+    from quote_gate import atomic_write_text, output_path, validate_project_plan
 
 RESOLUTION_TABLE = {
     "720p": {"16:9": (1280, 720), "9:16": (720, 1280), "1:1": (720, 720)},
@@ -24,6 +24,8 @@ ALLOWED_MEDIA_EXTS = frozenset({
     ".wav", ".mp3", ".m4a", ".aac", ".flac",
 })
 PROTOCOL_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]+:")
+FFCONCAT_TIME_COLON_RE = re.compile(r"^(?:(\d+):)?(\d{1,2}):(\d{1,2})(?:\.(\d+))?$")
+FFCONCAT_TIME_UNIT_RE = re.compile(r"^(\d+(?:\.\d+)?)(s|ms|us)?$")
 
 
 class ToolResolver:
@@ -91,6 +93,30 @@ def _unquote_ffconcat_path(raw):
     return result
 
 
+def _parse_ffconcat_time(raw, directive, lineno):
+    text = raw.strip()
+    if not text:
+        raise ValueError(f"ffconcat line {lineno}: missing time value for {directive}")
+    colon = FFCONCAT_TIME_COLON_RE.fullmatch(text)
+    if colon:
+        hours = int(colon.group(1) or 0)
+        minutes = int(colon.group(2))
+        seconds = int(colon.group(3))
+        if minutes >= 60 or seconds >= 60:
+            raise ValueError(f"ffconcat line {lineno}: invalid time value for {directive}: {raw}")
+        frac = float("0." + colon.group(4)) if colon.group(4) else 0.0
+        val = hours * 3600.0 + minutes * 60.0 + seconds + frac
+    else:
+        unit_match = FFCONCAT_TIME_UNIT_RE.fullmatch(text)
+        if not unit_match:
+            raise ValueError(f"ffconcat line {lineno}: invalid time value for {directive}: {raw}")
+        scale = {"s": 1.0, "ms": 1e-3, "us": 1e-6}[unit_match.group(2) or "s"]
+        val = float(unit_match.group(1)) * scale
+    if not math.isfinite(val) or (val <= 0 if directive == "duration" else val < 0):
+        raise ValueError(f"ffconcat line {lineno}: out-of-range value for {directive}: {val}")
+    return val
+
+
 def validate_ffconcat_manifest(manifest_path):
     manifest = Path(manifest_path).resolve()
     if not manifest.is_file():
@@ -129,12 +155,9 @@ def validate_ffconcat_manifest(manifest_path):
                 raise ValueError(f"ffconcat line {lineno}: unapproved media extension: {resolved.name}")
             members.append(resolved)
         elif directive in ("duration", "inpoint", "outpoint"):
-            try:
-                val = float(arg)
-            except ValueError as exc:
-                raise ValueError(f"ffconcat line {lineno}: invalid numeric value for {directive}") from exc
-            if not math.isfinite(val) or (val <= 0 if directive == "duration" else val < 0):
-                raise ValueError(f"ffconcat line {lineno}: out-of-range value for {directive}: {val}")
+            if not members:
+                raise ValueError(f"ffconcat line {lineno}: {directive} without file")
+            _parse_ffconcat_time(arg, directive, lineno)
         else:
             raise ValueError(f"ffconcat line {lineno}: disallowed directive (FFmpeg requires lowercase): {directive}")
     if not members:
@@ -167,7 +190,8 @@ def _has_audio_stream(input_path):
 
 
 def build_upscale_command(input_path, output, mode="tvc_trailer", preview=False, aspect_ratio="16:9", fps=None):
-    dest = str(output_path(output))
+    dest_path = output_path(output)
+    dest = str(dest_path)
     if aspect_ratio not in RESOLUTION_TABLE["4k"]:
         raise ValueError(f"Unsupported aspect_ratio: {aspect_ratio}")
     if preview:
@@ -179,6 +203,10 @@ def build_upscale_command(input_path, output, mode="tvc_trailer", preview=False,
                 raise ValueError("fps must be a positive number")
             cmd += ["-r", str(fps)]
         return cmd + ["-pix_fmt", "yuv420p", dest]
+    if dest_path.is_dir():
+        for existing in dest_path.rglob("*"):
+            if existing.is_file():
+                output_path(existing)
     model = "realesr-animevideov3" if mode == "live_wallpaper" else "realesrgan-x4plus"
     return [resolve_tool("realesrgan-ncnn-vulkan"), "-i", str(input_path), "-o", dest,
             "-t", "256", "-s", "4", "-n", model]
@@ -320,7 +348,9 @@ def export_jianying_draft_minimal(plan, resolved_clips, out_draft_dir):
                 materials=materials, tracks=list(tracks.values()))
     meta = dict(draft_id=draft_id, draft_name=plan.get("title", plan["project_id"]),
                 draft_fold_path=str(dest), tm_duration=time)
+    content_dest = output_path(dest / "draft_content.json")
+    meta_dest = output_path(dest / "draft_meta_info.json")
     dest.mkdir(parents=True, exist_ok=True)
-    for filename, value in (("draft_content.json", data), ("draft_meta_info.json", meta)):
-        output_path(dest/filename).write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_text(content_dest, json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_text(meta_dest, json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     return dest

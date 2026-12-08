@@ -6,6 +6,8 @@ import json
 import math
 import os
 import re
+import stat
+import tempfile
 from decimal import Decimal
 from pathlib import Path
 
@@ -26,6 +28,20 @@ NATIVE_720P_SIZES = {"16:9": (1280, 720), "9:16": (720, 1280), "1:1": (720, 720)
 DEFAULT_PATCH_FEATHER_PX = 12
 DEFAULT_PATCH_RING_PX = 10
 HEX_COLOR_RE = re.compile(r"^#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$")
+BLANK_CODEPOINTS_CLASS = (
+    "\u0009-\u000D\u001C-\u0020\u0085\u00A0\u1680\u2000-\u200A"
+    "\u2028\u2029\u202F\u205F\u3000\uFEFF"
+)
+NON_BLANK_HEADLINE_PATTERN = next(
+    rule["then"]["properties"]["typography"]["properties"]["headline"]["pattern"]
+    for rule in SHOT["allOf"]
+    if rule["if"]["properties"]["kind"]["const"] == "code_motion_card"
+)
+NON_BLANK_HEADLINE_RE = re.compile(NON_BLANK_HEADLINE_PATTERN)
+
+
+def has_visible_headline(value):
+    return isinstance(value, str) and bool(NON_BLANK_HEADLINE_RE.fullmatch(value))
 LOCK = "Strictly locked-off static camera, zero camera movement, zero pan, zero zoom"
 FOLEY = "Pure close-up dry ASMR foley ONLY, strictly NO background music, NO piano, NO voices"
 RED = "[REDLINE_VIOLATION]"
@@ -103,14 +119,124 @@ def assert_allowed_provider(provider):
     return provider
 
 
+def _stat_identity(st):
+    if st is None:
+        return None
+    ino = getattr(st, "st_ino", 0)
+    if not ino:
+        return None
+    return (st.st_dev, ino)
+
+
+def _safe_stat(path):
+    try:
+        return os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError:
+        return None
+
+
+def _has_ntfs_ads(raw_path):
+    if os.name != "nt":
+        return False
+    p = Path(raw_path)
+    parts = p.parts[1:] if p.drive else p.parts
+    return any(":" in part for part in parts)
+
+
 def output_path(path):
+    raw_str = os.path.expandvars(str(path))
+    if _has_ntfs_ads(raw_str):
+        raise ValueError(f"{RED} forbidden output (alternate data stream): {path}")
     dest = _norm_path(path)
+    if _has_ntfs_ads(dest):
+        raise ValueError(f"{RED} forbidden output (alternate data stream): {dest}")
     posix_lower = dest.as_posix().lower()
-    if (any(_is_within(dest, root) for root in forbidden_output_roots())
-            or any(_is_within(dest, protected) for protected in forbidden_output_files())
+    protected_roots = forbidden_output_roots()
+    protected_files = forbidden_output_files()
+    if (any(_is_within(dest, root) for root in protected_roots)
+            or any(_is_within(dest, protected) for protected in protected_files)
             or "/.gemini/config/plugins/" in (posix_lower + "/")
             or "/.gemini/config/config.json/" in (posix_lower + "/")):
         raise ValueError(f"{RED} forbidden output: {dest}")
+
+    protected_file_ids = {
+        ident for ident in (_stat_identity(_safe_stat(p)) for p in protected_files) if ident is not None
+    }
+    protected_root_ids = {
+        ident for ident in (_stat_identity(_safe_stat(r)) for r in protected_roots) if ident is not None
+    }
+
+    dest_st = None
+    try:
+        dest_st = os.stat(dest)
+    except (FileNotFoundError, NotADirectoryError):
+        dest_st = None
+    except OSError as exc:
+        raise ValueError(f"{RED} forbidden output (cannot verify existing file identity): {dest}") from exc
+
+    if dest_st is not None:
+        dest_id = _stat_identity(dest_st)
+        if dest_id is not None and dest_id in protected_file_ids:
+            raise ValueError(f"{RED} forbidden output (shares file identity with protected file): {dest}")
+        if dest_id is not None and dest_id in protected_root_ids:
+            raise ValueError(f"{RED} forbidden output (shares directory identity with protected root): {dest}")
+        if stat.S_ISREG(dest_st.st_mode) and getattr(dest_st, "st_nlink", 1) > 1:
+            raise ValueError(
+                f"{RED} forbidden output (existing hard-linked file, nlink={dest_st.st_nlink}): {dest}"
+            )
+
+    if protected_root_ids or protected_file_ids:
+        for ancestor in dest.parents:
+            anc_id = _stat_identity(_safe_stat(ancestor))
+            if anc_id is not None:
+                if anc_id in protected_root_ids:
+                    raise ValueError(f"{RED} forbidden output (ancestor shares identity with protected root): {dest}")
+                if anc_id in protected_file_ids:
+                    raise ValueError(f"{RED} forbidden output (ancestor shares identity with protected file): {dest}")
+    return dest
+
+
+def atomic_write_text(path, text, encoding="utf-8"):
+    dest = output_path(path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".fvd_tmp_", suffix=dest.suffix or ".tmp", dir=str(dest.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding=encoding) as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        dest = output_path(dest)
+        os.replace(tmp_path, dest)
+    except BaseException:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+    return dest
+
+
+def atomic_save_image(image, path, **save_kwargs):
+    dest = output_path(path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".fvd_tmp_", suffix=dest.suffix or ".tmp", dir=str(dest.parent))
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        image.save(tmp_path, **save_kwargs)
+        dest = output_path(dest)
+        os.replace(tmp_path, dest)
+    except BaseException:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+        raise
     return dest
 
 
@@ -262,11 +388,11 @@ def validate_project_plan(plan, output_dir=None):
             if not _has_complete_5block(shot):
                 errors.append(f"{sid}: flow_macro_video requires complete prompt_5block")
         elif kind == "code_motion_card":
-            if not (isinstance(typo, dict) and isinstance(typo.get("headline"), str) and typo["headline"].strip()):
+            if not (isinstance(typo, dict) and has_visible_headline(typo.get("headline"))):
                 errors.append(f"{sid}: code_motion_card requires non-empty typography.headline")
         elif kind == "static_4k_brand":
             has_img = isinstance(shot.get("clean_base_image"), str) and bool(shot["clean_base_image"].strip())
-            has_hl = isinstance(typo, dict) and isinstance(typo.get("headline"), str) and bool(typo["headline"].strip())
+            has_hl = isinstance(typo, dict) and has_visible_headline(typo.get("headline"))
             if not (has_img or has_hl):
                 errors.append(f"{sid}: static_4k_brand requires clean_base_image or typography.headline")
         positive = " ".join(shot.get("prompt_5block", {}).get(k, "") for k in BLOCKS[:3])
@@ -919,6 +1045,4 @@ code {{
 </script>
 </body>
 </html>"""
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(page, encoding="utf-8")
-    return dest
+    return atomic_write_text(dest, page, encoding="utf-8")

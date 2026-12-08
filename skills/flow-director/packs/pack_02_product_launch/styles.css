@@ -144,7 +144,7 @@ body[data-render="1"][data-aspect="1:1"] .stage {
 .scene {
   position: absolute;
   inset: 0;
-  padding: 5.5cqh 6cqw 7.5cqh;
+  padding: 5cqh 6cqw max(8.5cqh, 38px);
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -473,6 +473,72 @@ body[data-aspect="9:16"] .badge-grid {
   font-size: clamp(11px, 2.0cqh, 14px);
   color: var(--text-secondary);
   line-height: 1.45;
+}
+
+@container (max-height: 440px) {
+  .scene {
+    padding: 10px 4.5cqw 30px;
+  }
+
+  .scene-hero {
+    gap: 8px;
+  }
+
+  .hero-copy {
+    gap: 3px;
+  }
+
+  .launch-pill {
+    padding: 2px 10px;
+    font-size: 9.5px;
+  }
+
+  .hero-title {
+    font-size: clamp(18px, 6cqh, 24px);
+    line-height: 1.08;
+  }
+
+  .hero-subline {
+    font-size: 11px;
+    line-height: 1.24;
+  }
+
+  .badge-grid {
+    gap: 8px;
+    padding: 0 1cqw;
+  }
+
+  .sell-badge {
+    padding: 7px 11px;
+    gap: 3px;
+    border-radius: 10px;
+  }
+
+  .sell-tag {
+    font-size: 9px;
+    padding: 1px 6px;
+    line-height: 1.2;
+  }
+
+  .sell-title {
+    font-size: 13px;
+    line-height: 1.2;
+  }
+
+  .sell-desc {
+    font-size: 10.5px;
+    line-height: 1.25;
+  }
+
+  .stage-footer {
+    bottom: 6px;
+  }
+
+  .sf-chip {
+    padding: 2px 8px;
+    font-size: 9px;
+    line-height: 1.2;
+  }
 }
 
 /* SCENE 3: 3-STEP PIPELINE CARDS */
