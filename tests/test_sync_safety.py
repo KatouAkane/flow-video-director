@@ -1074,6 +1074,637 @@ class SyncPluginSafetyTests(unittest.TestCase):
             self.assertEqual(json.loads((manual3 / "plugin.json").read_text(encoding="utf-8"))["version"], "0.0.9-archive")
             self.assertFalse((dp3 / ".flow-video-director.tx.json").exists())
 
+    def test_backup_cleanup_failure_persists_ownership_and_cleans_on_retry(self):
+        with tempfile.TemporaryDirectory(prefix="fvd_sync_bk_cleanup_") as tmp_str:
+            tmp = Path(tmp_str)
+            mock_src = tmp / "mock_src" / "flow-video-director"
+            _build_mock_source(mock_src, version="0.2.0-new")
+            sync_script = mock_src / "sync-plugin.ps1"
+
+            # Subcase 1: Exact R5-P1-1 — empty backup dir locked during tier2_rollback cleanup
+            dp1 = tmp / "deploy_rb_bk_lock"
+            dp1.mkdir()
+            td1 = dp1 / "flow-video-director"
+            _build_old_mirror(td1, version="0.1.0-old")
+            bk1 = dp1 / ".flow-video-director.backup.55555555555555555555555555555555"
+            st1 = dp1 / ".flow-video-director.stage.55555555555555555555555555555555"
+            bk1.mkdir()
+            st1.mkdir()
+            tx1 = dp1 / ".flow-video-director.tx.json"
+            tx1.write_text(
+                json.dumps({
+                    "version": 1,
+                    "plugin": "flow-video-director",
+                    "runId": "55555555555555555555555555555555",
+                    "target": str(td1.resolve()),
+                    "tier": "tier2",
+                    "phase": "tier2_rollback",
+                    "stageDir": str(st1.resolve()),
+                    "backupDir": str(bk1.resolve()),
+                    "originalEntries": ["plugin.json", "README.md", "skills"],
+                    "backedUp": ["plugin.json", "README.md", "skills"],
+                    "installed": ["plugin.json"],
+                    "staleStages": [],
+                }),
+                encoding="utf-8",
+            )
+
+            bk1_lock = _win_open_handle(
+                bk1, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS
+            )
+            try:
+                res_locked = _run_sync(sync_script, td1)
+                self.assertEqual(res_locked.returncode, 0, res_locked.stdout + res_locked.stderr)
+                self.assertIn("[sync cleanup failed]", res_locked.stderr.lower())
+                self.assertTrue(bk1.is_dir(), "locked empty backup must still exist")
+                self.assertTrue(tx1.is_file(), "journal ownership must be persisted when backup cleanup fails")
+                tx1_data = json.loads(tx1.read_text(encoding="utf-8"))
+                self.assertEqual(tx1_data["phase"], "cleanup_pending")
+                self.assertIn(str(bk1.resolve()), tx1_data.get("staleBackups", []))
+                self.assertEqual(json.loads((td1 / "plugin.json").read_text(encoding="utf-8"))["version"], "0.2.0-new")
+
+                # While still locked, DryRun & retry must NOT fail with [SYNC RECOVERY AMBIGUOUS]
+                res_dry_still_locked = _run_sync(sync_script, td1, dry_run=True)
+                self.assertEqual(res_dry_still_locked.returncode, 0, res_dry_still_locked.stdout + res_dry_still_locked.stderr)
+                res_retry_still_locked = _run_sync(sync_script, td1)
+                self.assertEqual(res_retry_still_locked.returncode, 0, res_retry_still_locked.stdout + res_retry_still_locked.stderr)
+                self.assertTrue(tx1.is_file())
+                self.assertIn(str(bk1.resolve()), json.loads(tx1.read_text(encoding="utf-8")).get("staleBackups", []))
+            finally:
+                _win_close_handle(bk1_lock)
+
+            # After unlock: DryRun succeeds without mutating disk; formal retry removes stale backup & tx
+            res_dry_unlocked = _run_sync(sync_script, td1, dry_run=True)
+            self.assertEqual(res_dry_unlocked.returncode, 0, res_dry_unlocked.stdout + res_dry_unlocked.stderr)
+            self.assertTrue(bk1.is_dir(), "DryRun must not remove stale backup")
+            self.assertTrue(tx1.is_file(), "DryRun must not remove cleanup_pending journal")
+
+            res_clean = _run_sync(sync_script, td1)
+            self.assertEqual(res_clean.returncode, 0, res_clean.stdout + res_clean.stderr)
+            self.assertIn("[sync cleanup] removed stale backup directory", res_clean.stdout.lower())
+            self.assertFalse(bk1.exists())
+            self.assertFalse(tx1.exists())
+            self.assertEqual(list(dp1.glob(".flow-video-director.*")), [])
+
+            # Subcase 2: Normal Tier-1 commit obsolete backup cleanup failure persists ownership & cleans after unlock
+            dp2 = tmp / "deploy_t1_commit_bk_lock"
+            dp2.mkdir()
+            td2 = dp2 / "flow-video-director"
+            _build_old_mirror(td2, version="0.1.0-old")
+            bulk_dir = td2 / "skills" / "bulk_old"
+            bulk_dir.mkdir(parents=True)
+            for idx in range(150):
+                (bulk_dir / f"f_{idx:03d}.txt").write_text("BULK", encoding="utf-8")
+
+            t1_bk_locked = threading.Event()
+            t1_stop = threading.Event()
+            t1_handles = []
+            t1_bk_paths = []
+
+            def lock_t1_backup():
+                deadline = time.monotonic() + 25.0
+                while not t1_stop.is_set() and time.monotonic() < deadline:
+                    for bk in dp2.glob(".flow-video-director.backup.*"):
+                        try:
+                            h = _win_open_handle(
+                                bk, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS
+                            )
+                            t1_handles.append(h)
+                            t1_bk_paths.append(bk)
+                            t1_bk_locked.set()
+                            return
+                        except OSError:
+                            pass
+                    time.sleep(0.001)
+
+            w_t1 = threading.Thread(target=lock_t1_backup, daemon=True)
+            w_t1.start()
+            try:
+                res_t1 = _run_sync(sync_script, td2)
+                self.assertEqual(res_t1.returncode, 0, res_t1.stdout + res_t1.stderr)
+                self.assertTrue(t1_bk_locked.is_set(), "watcher should have locked Tier-1 obsolete backup dir")
+                self.assertIn("[sync cleanup failed]", res_t1.stderr.lower())
+                tx2 = dp2 / ".flow-video-director.tx.json"
+                self.assertTrue(tx2.is_file(), "Tier-1 commit backup cleanup failure must persist cleanup_pending")
+                tx2_data = json.loads(tx2.read_text(encoding="utf-8"))
+                self.assertEqual(tx2_data["phase"], "cleanup_pending")
+                self.assertIn(str(t1_bk_paths[0].resolve()), tx2_data.get("staleBackups", []))
+            finally:
+                t1_stop.set()
+                w_t1.join(timeout=5)
+                for h in t1_handles:
+                    _win_close_handle(h)
+
+            res_t1_dry = _run_sync(sync_script, td2, dry_run=True)
+            self.assertEqual(res_t1_dry.returncode, 0, res_t1_dry.stdout + res_t1_dry.stderr)
+            res_t1_retry = _run_sync(sync_script, td2)
+            self.assertEqual(res_t1_retry.returncode, 0, res_t1_retry.stdout + res_t1_retry.stderr)
+            self.assertEqual(json.loads((td2 / "plugin.json").read_text(encoding="utf-8"))["version"], "0.2.0-new")
+            self.assertEqual(list(dp2.glob(".flow-video-director.*")), [])
+
+            # Subcase 3: Normal Tier-2 commit obsolete backup cleanup failure persists ownership & cleans after unlock
+            dp3 = tmp / "deploy_t2_commit_bk_lock"
+            dp3.mkdir()
+            td3 = dp3 / "flow-video-director"
+            _build_old_mirror(td3, version="0.1.0-old")
+            td3_host_handle = _win_open_handle(
+                td3, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS
+            )
+            t2_bk_locked = threading.Event()
+            t2_stop = threading.Event()
+            t2_handles = []
+            t2_bk_paths = []
+
+            def lock_t2_backup():
+                deadline = time.monotonic() + 25.0
+                while not t2_stop.is_set() and time.monotonic() < deadline:
+                    for bk in dp3.glob(".flow-video-director.backup.*"):
+                        try:
+                            h = _win_open_handle(
+                                bk, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS
+                            )
+                            t2_handles.append(h)
+                            t2_bk_paths.append(bk)
+                            t2_bk_locked.set()
+                            return
+                        except OSError:
+                            pass
+                    time.sleep(0.001)
+
+            w_t2 = threading.Thread(target=lock_t2_backup, daemon=True)
+            w_t2.start()
+            try:
+                res_t2 = _run_sync(sync_script, td3)
+                self.assertEqual(res_t2.returncode, 0, res_t2.stdout + res_t2.stderr)
+                self.assertTrue(t2_bk_locked.is_set(), "watcher should have locked Tier-2 obsolete backup dir")
+                self.assertIn("[sync cleanup failed]", res_t2.stderr.lower())
+                tx3 = dp3 / ".flow-video-director.tx.json"
+                self.assertTrue(tx3.is_file(), "Tier-2 commit backup cleanup failure must persist cleanup_pending")
+                tx3_data = json.loads(tx3.read_text(encoding="utf-8"))
+                self.assertEqual(tx3_data["phase"], "cleanup_pending")
+                self.assertIn(str(t2_bk_paths[0].resolve()), tx3_data.get("staleBackups", []))
+            finally:
+                t2_stop.set()
+                w_t2.join(timeout=5)
+                for h in t2_handles:
+                    _win_close_handle(h)
+                _win_close_handle(td3_host_handle)
+
+            res_t2_retry = _run_sync(sync_script, td3)
+            self.assertEqual(res_t2_retry.returncode, 0, res_t2_retry.stdout + res_t2_retry.stderr)
+            self.assertEqual(json.loads((td3 / "plugin.json").read_text(encoding="utf-8"))["version"], "0.2.0-new")
+            self.assertEqual(list(dp3.glob(".flow-video-director.*")), [])
+
+            # Subcase 4: Security non-regression — unowned staleBackups (external dir & junction) AND coexisting manual backup rejected
+            dp4 = tmp / "deploy_stale_bk_security"
+            dp4.mkdir()
+            td4 = dp4 / "flow-video-director"
+            _build_old_mirror(td4, version="0.1.0-old")
+            ext_sentinel = tmp / "external_stale_backup_sentinel"
+            ext_sentinel.mkdir()
+            ext_file = ext_sentinel / "keep.txt"
+            ext_file.write_text("KEEP_EXTERNAL_SENTINEL", encoding="utf-8")
+            junc_bk = dp4 / ".flow-video-director.backup.eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            _mk_junction(junc_bk, ext_sentinel)
+            tx4 = dp4 / ".flow-video-director.tx.json"
+            try:
+                for bad_bk in (str(ext_sentinel.resolve()), str(junc_bk.resolve())):
+                    tx4.write_text(
+                        json.dumps({
+                            "version": 1,
+                            "plugin": "flow-video-director",
+                            "runId": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                            "target": str(td4.resolve()),
+                            "tier": "cleanup",
+                            "phase": "cleanup_pending",
+                            "stageDir": "",
+                            "backupDir": "",
+                            "staleStages": [],
+                            "staleBackups": [bad_bk],
+                        }),
+                        encoding="utf-8",
+                    )
+                    for dry in (True, False):
+                        res_bad = _run_sync(sync_script, td4, dry_run=dry)
+                        self.assertNotEqual(res_bad.returncode, 0, f"dry={dry} must reject unowned staleBackups={bad_bk}")
+                    self.assertEqual(ext_file.read_text(encoding="utf-8"), "KEEP_EXTERNAL_SENTINEL")
+            finally:
+                subprocess.run(["cmd", "/c", "rmdir", str(junc_bk)], capture_output=True)
+
+            # Coexisting manual backup alongside valid cleanup_pending must STILL be rejected and preserved
+            owned_stale_bk = dp4 / ".flow-video-director.backup.56565656565656565656565656565656"
+            owned_stale_bk.mkdir()
+            manual_bk = dp4 / ".flow-video-director.backup.manual_keep"
+            manual_bk.mkdir()
+            (manual_bk / "notes.txt").write_text("KEEP_MANUAL", encoding="utf-8")
+            tx4.write_text(
+                json.dumps({
+                    "version": 1,
+                    "plugin": "flow-video-director",
+                    "runId": "56565656565656565656565656565656",
+                    "target": str(td4.resolve()),
+                    "tier": "cleanup",
+                    "phase": "cleanup_pending",
+                    "stageDir": "",
+                    "backupDir": "",
+                    "staleStages": [],
+                    "staleBackups": [str(owned_stale_bk.resolve())],
+                }),
+                encoding="utf-8",
+            )
+            for dry in (True, False):
+                res_coexist = _run_sync(sync_script, td4, dry_run=dry)
+                self.assertNotEqual(res_coexist.returncode, 0, f"dry={dry} must reject unjournaled manual backup coexisting with cleanup_pending")
+                self.assertIn("[sync recovery ambiguous]", (res_coexist.stdout + res_coexist.stderr).lower())
+            self.assertEqual((manual_bk / "notes.txt").read_text(encoding="utf-8"), "KEEP_MANUAL")
+            self.assertTrue(owned_stale_bk.is_dir(), "must not mutate owned stale backup when ambiguous manual backup coexists")
+
+            # Non-empty staleBackups when target lacks valid plugin.json must be refused before disk mutation
+            dp5 = tmp / "deploy_stale_bk_no_manifest"
+            dp5.mkdir()
+            td5 = dp5 / "flow-video-director"
+            td5.mkdir()
+            nonempty_bk = dp5 / ".flow-video-director.backup.57575757575757575757575757575757"
+            _build_old_mirror(nonempty_bk, version="0.1.0-old")
+            (dp5 / ".flow-video-director.tx.json").write_text(
+                json.dumps({
+                    "version": 1,
+                    "plugin": "flow-video-director",
+                    "runId": "57575757575757575757575757575757",
+                    "target": str(td5.resolve()),
+                    "tier": "cleanup",
+                    "phase": "cleanup_pending",
+                    "stageDir": "",
+                    "backupDir": "",
+                    "staleStages": [],
+                    "staleBackups": [str(nonempty_bk.resolve())],
+                }),
+                encoding="utf-8",
+            )
+            for dry in (True, False):
+                res_ne = _run_sync(sync_script, td5, dry_run=dry)
+                self.assertNotEqual(res_ne.returncode, 0, f"dry={dry} must refuse deleting non-empty stale backup when target lacks manifest")
+            self.assertEqual(json.loads((nonempty_bk / "plugin.json").read_text(encoding="utf-8"))["version"], "0.1.0-old")
+
+    def test_preexisting_empty_target_tier2_first_install_recovery_and_retry(self):
+        with tempfile.TemporaryDirectory(prefix="fvd_sync_empty_t2_") as tmp_str:
+            tmp = Path(tmp_str)
+            mock_src = tmp / "mock_src" / "flow-video-director"
+            _build_mock_source(mock_src, version="0.2.0-new")
+            sync_script = mock_src / "sync-plugin.ps1"
+
+            # Subcase 1: Exact R5-P1-2 — legacy journal (no targetWasEmpty field), target holds only new plugin.json,
+            # backup empty, host directory handle keeps target in Tier-2 across recovery + fresh install
+            dp1 = tmp / "deploy_r5_exact"
+            dp1.mkdir()
+            td1 = dp1 / "flow-video-director"
+            td1.mkdir()
+            (td1 / "plugin.json").write_text(
+                json.dumps({"name": "flow-video-director", "version": "0.2.0-new"}, indent=2),
+                encoding="utf-8",
+            )
+            bk1 = dp1 / ".flow-video-director.backup.66666666666666666666666666666666"
+            st1 = dp1 / ".flow-video-director.stage.66666666666666666666666666666666"
+            bk1.mkdir()
+            st1.mkdir()
+            (dp1 / ".flow-video-director.tx.json").write_text(
+                json.dumps({
+                    "version": 1,
+                    "plugin": "flow-video-director",
+                    "runId": "66666666666666666666666666666666",
+                    "target": str(td1.resolve()),
+                    "tier": "tier2",
+                    "phase": "tier2_installing",
+                    "stageDir": str(st1.resolve()),
+                    "backupDir": str(bk1.resolve()),
+                    "originalEntries": [],
+                    "backedUp": [],
+                    "installed": ["plugin.json"],
+                    "staleStages": [],
+                }),
+                encoding="utf-8",
+            )
+
+            host_h1 = _win_open_handle(
+                td1, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS
+            )
+            try:
+                res_dry1 = _run_sync(sync_script, td1, dry_run=True)
+                self.assertEqual(res_dry1.returncode, 0, res_dry1.stdout + res_dry1.stderr)
+                self.assertTrue((td1 / "plugin.json").is_file(), "DryRun must not mutate disk")
+                self.assertTrue((dp1 / ".flow-video-director.tx.json").is_file())
+
+                res_run1 = _run_sync(sync_script, td1)
+                self.assertEqual(res_run1.returncode, 0, res_run1.stdout + res_run1.stderr)
+            finally:
+                _win_close_handle(host_h1)
+
+            self.assertEqual(json.loads((td1 / "plugin.json").read_text(encoding="utf-8"))["version"], "0.2.0-new")
+            for item in ("plugin.json", "README.md", "LICENSE", "setup_tools.ps1", "assets", "rules", "skills", "schemas"):
+                self.assertTrue((td1 / item).exists(), f"missing installed item {item}")
+            self.assertEqual(list(dp1.glob(".flow-video-director.*")), [])
+
+            # Subcase 2: Pre-existing empty target under host handle with live Tier-2 install failure (locked staged README.md)
+            # -> live rollback verifies empty target and persists targetWasEmpty=true -> retry completes fresh Tier-2 install
+            dp2 = tmp / "deploy_live_empty_t2"
+            dp2.mkdir()
+            td2 = dp2 / "flow-video-director"
+            td2.mkdir()
+            pad_file = mock_src / "assets" / "pad_empty_t2.bin"
+            pad_file.write_bytes(b"\x00" * (16 * 1024 * 1024))
+
+            host_h2 = _win_open_handle(
+                td2, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS
+            )
+            try:
+                st_locked = threading.Event()
+                st_stop = threading.Event()
+                st_handles = []
+                saw_target_was_empty = threading.Event()
+
+                def lock_staged_readme_for_empty_t2():
+                    deadline = time.monotonic() + 25.0
+                    while not st_stop.is_set() and time.monotonic() < deadline:
+                        if not st_locked.is_set():
+                            for stage in dp2.glob(".flow-video-director.stage.*"):
+                                readme = stage / "README.md"
+                                if readme.is_file():
+                                    try:
+                                        st_handles.append(_win_open_handle(readme, GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING))
+                                        st_locked.set()
+                                        break
+                                    except OSError:
+                                        pass
+                        else:
+                            if (td2 / "plugin.json").is_file():
+                                tx_p = dp2 / ".flow-video-director.tx.json"
+                                if tx_p.is_file():
+                                    try:
+                                        d = json.loads(tx_p.read_text(encoding="utf-8"))
+                                        if d.get("tier") == "tier2" and d.get("targetWasEmpty") is True:
+                                            saw_target_was_empty.set()
+                                            return
+                                    except Exception:
+                                        pass
+                        time.sleep(0.005)
+
+                w_empty = threading.Thread(target=lock_staged_readme_for_empty_t2, daemon=True)
+                w_empty.start()
+                try:
+                    res_live_fail = _run_sync(sync_script, td2)
+                    self.assertNotEqual(res_live_fail.returncode, 0)
+                finally:
+                    st_stop.set()
+                    w_empty.join(timeout=5)
+                    for h in st_handles:
+                        _win_close_handle(h)
+                    if pad_file.exists():
+                        pad_file.unlink()
+
+                self.assertTrue(st_locked.is_set(), "watcher should have locked staged README.md")
+                self.assertTrue(saw_target_was_empty.is_set(), "live Tier-2 on empty target must persist targetWasEmpty=true")
+                self.assertEqual(list(td2.iterdir()), [], "live Tier-2 rollback on pre-existing empty target must restore empty directory")
+                self.assertEqual(list(dp2.glob(".flow-video-director.backup.*")), [])
+
+                # Immediate retry while host STILL holds directory handle installs all 8 items & sweeps stale stage
+                res_live_ok = _run_sync(sync_script, td2)
+                self.assertEqual(res_live_ok.returncode, 0, res_live_ok.stdout + res_live_ok.stderr)
+            finally:
+                _win_close_handle(host_h2)
+
+            self.assertEqual(json.loads((td2 / "plugin.json").read_text(encoding="utf-8"))["version"], "0.2.0-new")
+            self.assertEqual(list(dp2.glob(".flow-video-director.*")), [])
+
+            # Subcase 3: Empty-target Tier-2 rollback itself interrupted by locked plugin.json, then consecutive retry
+            dp3 = tmp / "deploy_empty_t2_rollback_retry"
+            dp3.mkdir()
+            td3 = dp3 / "flow-video-director"
+            td3.mkdir()
+            (td3 / "plugin.json").write_text(
+                json.dumps({"name": "flow-video-director", "version": "0.2.0-new"}, indent=2),
+                encoding="utf-8",
+            )
+            bk3 = dp3 / ".flow-video-director.backup.67676767676767676767676767676767"
+            st3 = dp3 / ".flow-video-director.stage.67676767676767676767676767676767"
+            bk3.mkdir()
+            st3.mkdir()
+            tx3 = dp3 / ".flow-video-director.tx.json"
+            tx3.write_text(
+                json.dumps({
+                    "version": 1,
+                    "plugin": "flow-video-director",
+                    "runId": "67676767676767676767676767676767",
+                    "target": str(td3.resolve()),
+                    "tier": "tier2",
+                    "phase": "tier2_installing",
+                    "stageDir": str(st3.resolve()),
+                    "backupDir": str(bk3.resolve()),
+                    "targetWasEmpty": True,
+                    "originalEntries": [],
+                    "backedUp": [],
+                    "installed": ["plugin.json"],
+                    "staleStages": [],
+                }),
+                encoding="utf-8",
+            )
+
+            host_h3 = _win_open_handle(
+                td3, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS
+            )
+            try:
+                pj_lock = _win_open_handle(td3 / "plugin.json", GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING)
+                try:
+                    res_rb1 = _run_sync(sync_script, td3)
+                    self.assertNotEqual(res_rb1.returncode, 0)
+                    tx3_mid = json.loads(tx3.read_text(encoding="utf-8"))
+                    self.assertEqual(tx3_mid["phase"], "rollback_incomplete")
+                    self.assertIs(tx3_mid["targetWasEmpty"], True)
+                    self.assertIn("plugin.json", tx3_mid["installed"])
+                finally:
+                    _win_close_handle(pj_lock)
+
+                res_rb2_dry = _run_sync(sync_script, td3, dry_run=True)
+                self.assertEqual(res_rb2_dry.returncode, 0, res_rb2_dry.stdout + res_rb2_dry.stderr)
+                res_rb2 = _run_sync(sync_script, td3)
+                self.assertEqual(res_rb2.returncode, 0, res_rb2.stdout + res_rb2.stderr)
+            finally:
+                _win_close_handle(host_h3)
+
+            self.assertEqual(json.loads((td3 / "plugin.json").read_text(encoding="utf-8"))["version"], "0.2.0-new")
+            self.assertEqual(list(dp3.glob(".flow-video-director.*")), [])
+
+            # Subcase 4: Combined R5-P1-1 + R5-P1-2 — already-emptied legacy rollback_incomplete + locked empty backup
+            dp4 = tmp / "deploy_empty_t2_plus_bk_lock"
+            dp4.mkdir()
+            td4 = dp4 / "flow-video-director"
+            td4.mkdir()
+            bk4 = dp4 / ".flow-video-director.backup.68686868686868686868686868686868"
+            st4 = dp4 / ".flow-video-director.stage.68686868686868686868686868686868"
+            bk4.mkdir()
+            st4.mkdir()
+            (dp4 / ".flow-video-director.tx.json").write_text(
+                json.dumps({
+                    "version": 1,
+                    "plugin": "flow-video-director",
+                    "runId": "68686868686868686868686868686868",
+                    "target": str(td4.resolve()),
+                    "tier": "tier2",
+                    "phase": "rollback_incomplete",
+                    "stageDir": str(st4.resolve()),
+                    "backupDir": str(bk4.resolve()),
+                    "originalEntries": [],
+                    "backedUp": [],
+                    "installed": [],
+                    "staleStages": [],
+                }),
+                encoding="utf-8",
+            )
+            host_h4 = _win_open_handle(
+                td4, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS
+            )
+            bk4_lock = _win_open_handle(
+                bk4, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS
+            )
+            try:
+                res_combo1 = _run_sync(sync_script, td4)
+                self.assertEqual(res_combo1.returncode, 0, res_combo1.stdout + res_combo1.stderr)
+                self.assertIn("[sync cleanup failed]", res_combo1.stderr.lower())
+                tx4_after = json.loads((dp4 / ".flow-video-director.tx.json").read_text(encoding="utf-8"))
+                self.assertEqual(tx4_after["phase"], "cleanup_pending")
+                self.assertIn(str(bk4.resolve()), tx4_after.get("staleBackups", []))
+            finally:
+                _win_close_handle(bk4_lock)
+                _win_close_handle(host_h4)
+
+            res_combo2 = _run_sync(sync_script, td4)
+            self.assertEqual(res_combo2.returncode, 0, res_combo2.stdout + res_combo2.stderr)
+            self.assertEqual(json.loads((td4 / "plugin.json").read_text(encoding="utf-8"))["version"], "0.2.0-new")
+            self.assertEqual(list(dp4.glob(".flow-video-director.*")), [])
+
+            # Subcase 5: Security non-regression — existing mirror still requires plugin.json; contradictory targetWasEmpty rejected
+            dp5 = tmp / "deploy_empty_t2_guardrails"
+            dp5.mkdir()
+            td5 = dp5 / "flow-video-director"
+            td5.mkdir()
+            bk5 = dp5 / ".flow-video-director.backup.69696969696969696969696969696969"
+            st5 = dp5 / ".flow-video-director.stage.69696969696969696969696969696969"
+            bk5.mkdir()
+            st5.mkdir()
+            tx5 = dp5 / ".flow-video-director.tx.json"
+
+            # 5a) Existing non-empty mirror journal (targetWasEmpty=False) with empty backup & empty target MUST fail
+            tx5.write_text(
+                json.dumps({
+                    "version": 1,
+                    "plugin": "flow-video-director",
+                    "runId": "69696969696969696969696969696969",
+                    "target": str(td5.resolve()),
+                    "tier": "tier2",
+                    "phase": "tier2_rollback",
+                    "stageDir": str(st5.resolve()),
+                    "backupDir": str(bk5.resolve()),
+                    "targetWasEmpty": False,
+                    "originalEntries": ["plugin.json", "README.md"],
+                    "backedUp": [],
+                    "installed": [],
+                    "staleStages": [],
+                }),
+                encoding="utf-8",
+            )
+            for dry in (True, False):
+                res_5a = _run_sync(sync_script, td5, dry_run=dry)
+                self.assertNotEqual(res_5a.returncode, 0, f"dry={dry} must still enforce plugin.json on non-empty origin mirror")
+
+            # 5b) targetWasEmpty=True with unexpected file in target outside installed list MUST fail before mutating disk
+            (td5 / "plugin.json").write_text(json.dumps({"name": "flow-video-director", "version": "0.2.0-new"}), encoding="utf-8")
+            (td5 / "user_doc.txt").write_text("KEEP_USER_DOC", encoding="utf-8")
+            tx5.write_text(
+                json.dumps({
+                    "version": 1,
+                    "plugin": "flow-video-director",
+                    "runId": "69696969696969696969696969696969",
+                    "target": str(td5.resolve()),
+                    "tier": "tier2",
+                    "phase": "tier2_installing",
+                    "stageDir": str(st5.resolve()),
+                    "backupDir": str(bk5.resolve()),
+                    "targetWasEmpty": True,
+                    "originalEntries": [],
+                    "backedUp": [],
+                    "installed": ["plugin.json"],
+                    "staleStages": [],
+                }),
+                encoding="utf-8",
+            )
+            for dry in (True, False):
+                res_5b = _run_sync(sync_script, td5, dry_run=dry)
+                self.assertNotEqual(res_5b.returncode, 0, f"dry={dry} must reject unexpected target entries for targetWasEmpty=true")
+            self.assertEqual((td5 / "user_doc.txt").read_text(encoding="utf-8"), "KEEP_USER_DOC")
+            self.assertTrue((td5 / "plugin.json").is_file(), "must not withdraw plugin.json on contradictory targetWasEmpty journal")
+
+            # 5c) targetWasEmpty=True with non-empty backup MUST fail before mutating disk
+            (td5 / "user_doc.txt").unlink()
+            (bk5 / "plugin.json").write_text(json.dumps({"name": "flow-video-director", "version": "0.1.0-old"}), encoding="utf-8")
+            for dry in (True, False):
+                res_5c = _run_sync(sync_script, td5, dry_run=dry)
+                self.assertNotEqual(res_5c.returncode, 0, f"dry={dry} must reject non-empty backup when targetWasEmpty=true")
+            self.assertEqual(json.loads((bk5 / "plugin.json").read_text(encoding="utf-8"))["version"], "0.1.0-old")
+
+            # 5d) Non-boolean targetWasEmpty (e.g. empty array []) MUST be rejected
+            tx5.write_text(
+                json.dumps({
+                    "version": 1,
+                    "plugin": "flow-video-director",
+                    "runId": "69696969696969696969696969696969",
+                    "target": str(td5.resolve()),
+                    "tier": "tier2",
+                    "phase": "tier2_installing",
+                    "stageDir": str(st5.resolve()),
+                    "backupDir": str(bk5.resolve()),
+                    "targetWasEmpty": [],
+                    "originalEntries": [],
+                    "backedUp": [],
+                    "installed": ["plugin.json"],
+                    "staleStages": [],
+                }),
+                encoding="utf-8",
+            )
+            for dry in (True, False):
+                res_5d = _run_sync(sync_script, td5, dry_run=dry)
+                self.assertNotEqual(res_5d.returncode, 0, f"dry={dry} must reject non-boolean targetWasEmpty")
+
+            # Subcase 6: Tier-1 pre-existing empty target interrupted after moving empty target to backup
+            dp6 = tmp / "deploy_t1_empty_target"
+            dp6.mkdir()
+            td6 = dp6 / "flow-video-director"
+            bk6 = dp6 / ".flow-video-director.backup.6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a"
+            st6 = dp6 / ".flow-video-director.stage.6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a"
+            bk6.mkdir()
+            st6.mkdir()
+            (st6 / "partial.txt").write_text("PARTIAL", encoding="utf-8")
+            (dp6 / ".flow-video-director.tx.json").write_text(
+                json.dumps({
+                    "version": 1,
+                    "plugin": "flow-video-director",
+                    "runId": "6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a",
+                    "target": str(td6.resolve()),
+                    "tier": "tier1",
+                    "phase": "tier1_moving_stage_to_target",
+                    "stageDir": str(st6.resolve()),
+                    "backupDir": str(bk6.resolve()),
+                    "targetWasEmpty": True,
+                    "staleStages": [],
+                }),
+                encoding="utf-8",
+            )
+            res_t1e_dry = _run_sync(sync_script, td6, dry_run=True)
+            self.assertEqual(res_t1e_dry.returncode, 0, res_t1e_dry.stdout + res_t1e_dry.stderr)
+            self.assertFalse(td6.exists(), "DryRun must not restore empty Tier-1 backup")
+            res_t1e = _run_sync(sync_script, td6)
+            self.assertEqual(res_t1e.returncode, 0, res_t1e.stdout + res_t1e.stderr)
+            self.assertEqual(json.loads((td6 / "plugin.json").read_text(encoding="utf-8"))["version"], "0.2.0-new")
+            self.assertEqual(list(dp6.glob(".flow-video-director.*")), [])
+
 
 if __name__ == "__main__":
     unittest.main()
