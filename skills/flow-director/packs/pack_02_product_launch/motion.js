@@ -3,11 +3,21 @@
 
   var DEFAULT_FPS = 60;
   var DURATION_SEC = 10.0;
+  var DEFAULT_ACCENT_HEX = "#38BDF8";
+  var DEFAULT_SECONDARY_HEX = "#F59E0B";
+  var HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
   var SCENES = [
     { id: "hero_frame", label: "Glass UI Hero", startSec: 0.0, endSec: 2.5 },
     { id: "feature_badges", label: "Selling Badges", startSec: 2.5, endSec: 5.2 },
     { id: "step_cards", label: "3-Step Pipeline", startSec: 5.2, endSec: 7.8 },
     { id: "github_outro", label: "GitHub Launch Outro", startSec: 7.8, endSec: 10.0 }
+  ];
+
+  var DEFAULT_FEATURES = [
+    { tag: "GATE 0", title: "事前积分报价熔断", desc: ">200 积分强制二次确认 · 零静默扣费" },
+    { tag: "GATE 3", title: "Clean Base Patch", desc: "环带线性亮度对齐 + 升余弦羽化无损去水印" },
+    { tag: "HARDWARE", title: "RTX 5070 · -t 256", desc: "8GB 显存分块防溢出 · NVENC 硬编极速直出" },
+    { tag: "ECOSYSTEM", title: "双生态松耦合联动", desc: "音愿工坊 BPM 卡点 · 潮路文库锁脸直通壁纸" }
   ];
 
   var config = {
@@ -17,9 +27,10 @@
     repoSlug: "flow-video-director",
     version: "v0.1.0",
     installCmd: ".\\sync-plugin.ps1; python -m unittest discover -s tests",
-    accentHex: "#38BDF8",
-    secondaryHex: "#F59E0B",
-    aspectRatio: "16:9"
+    accentHex: DEFAULT_ACCENT_HEX,
+    secondaryHex: DEFAULT_SECONDARY_HEX,
+    aspectRatio: "16:9",
+    features: DEFAULT_FEATURES.map(function (item) { return Object.assign({}, item); })
   };
 
   var state = {
@@ -103,6 +114,23 @@
     return SCENES[0].id;
   }
 
+  function sanitizeHexColor(value, fallback) {
+    if (typeof value !== "string") return fallback;
+    var trimmed = value.trim();
+    return HEX_COLOR_RE.test(trimmed) ? trimmed.toUpperCase() : fallback;
+  }
+
+  function resolveFps(fps, allowInherit) {
+    if (fps === undefined) {
+      return allowInherit ? state.fps : DEFAULT_FPS;
+    }
+    if (fps === null || fps === "") {
+      return DEFAULT_FPS;
+    }
+    var n = Number(fps);
+    return (Number.isFinite(n) && n > 0) ? n : DEFAULT_FPS;
+  }
+
   function applyConfigToDom() {
     els.badgeText.textContent = config.badge;
     els.heroTitle.textContent = config.headline;
@@ -111,16 +139,28 @@
     els.ghVersion.textContent = config.version;
     els.ghSummary.textContent = config.subline;
     els.ghCmd.textContent = config.installCmd;
+    config.accentHex = sanitizeHexColor(config.accentHex, DEFAULT_ACCENT_HEX);
+    config.secondaryHex = sanitizeHexColor(config.secondaryHex, DEFAULT_SECONDARY_HEX);
     document.documentElement.style.setProperty("--accent", config.accentHex);
     document.documentElement.style.setProperty("--secondary", config.secondaryHex);
     els.body.dataset.aspect = config.aspectRatio;
+    els.sellBadges.forEach(function (card, idx) {
+      var item = config.features[idx];
+      if (!card || !item) return;
+      var tagEl = card.querySelector(".sell-tag");
+      var titleEl = card.querySelector(".sell-title");
+      var descEl = card.querySelector(".sell-desc");
+      if (tagEl && typeof item.tag === "string") tagEl.textContent = item.tag;
+      if (titleEl && typeof item.title === "string") titleEl.textContent = item.title;
+      if (descEl && typeof item.desc === "string") descEl.textContent = item.desc;
+    });
     document.querySelectorAll("[data-aspect-btn]").forEach(function (btn) {
       btn.classList.toggle("is-active", btn.getAttribute("data-aspect-btn") === config.aspectRatio);
     });
   }
 
   function renderAt(frame, fps) {
-    var safeFps = Number(fps) > 0 ? Number(fps) : DEFAULT_FPS;
+    var safeFps = resolveFps(fps, false);
     var totalFrames = Math.round(DURATION_SEC * safeFps);
     var clampedFrame = clamp(Math.round(Number(frame) || 0), 0, totalFrames);
     var t = clamp(clampedFrame / safeFps, 0, DURATION_SEC);
@@ -248,13 +288,34 @@
   // Deterministic Public API
   window.__seekFrame = function (frame, fps) {
     stopPlayback();
-    return renderAt(frame, fps || state.fps);
+    return renderAt(frame, resolveFps(fps, true));
   };
 
   window.__configure = function (nextConfig) {
     if (nextConfig && typeof nextConfig === "object") {
       Object.keys(config).forEach(function (key) {
-        if (typeof nextConfig[key] === "string" && nextConfig[key].trim()) {
+        if (key === "accentHex") {
+          config.accentHex = sanitizeHexColor(nextConfig.accentHex, config.accentHex);
+        } else if (key === "secondaryHex") {
+          config.secondaryHex = sanitizeHexColor(nextConfig.secondaryHex, config.secondaryHex);
+        } else if (key === "features") {
+          if (Array.isArray(nextConfig.features) && nextConfig.features.length) {
+            config.features = config.features.map(function (prev, idx) {
+              var incoming = nextConfig.features[idx];
+              if (typeof incoming === "string" && incoming.trim()) {
+                return { tag: prev.tag, title: incoming.trim(), desc: prev.desc };
+              }
+              if (incoming && typeof incoming === "object") {
+                return {
+                  tag: (typeof incoming.tag === "string" && incoming.tag.trim()) ? incoming.tag.trim() : prev.tag,
+                  title: (typeof incoming.title === "string" && incoming.title.trim()) ? incoming.title.trim() : prev.title,
+                  desc: (typeof incoming.desc === "string" && incoming.desc.trim()) ? incoming.desc.trim() : prev.desc
+                };
+              }
+              return Object.assign({}, prev);
+            });
+          }
+        } else if (typeof nextConfig[key] === "string" && nextConfig[key].trim()) {
           config[key] = nextConfig[key].trim();
         }
       });
@@ -264,7 +325,9 @@
       applyConfigToDom();
       renderAt(state.frame, state.fps);
     }
-    return Object.assign({}, config);
+    return Object.assign({}, config, {
+      features: config.features.map(function (item) { return Object.assign({}, item); })
+    });
   };
 
   window.__setRenderMode = function (enabled) {
@@ -335,10 +398,11 @@
   if (params.get("repo")) urlCfg.repoSlug = params.get("repo");
   if (params.get("version")) urlCfg.version = params.get("version");
   if (params.get("accent")) urlCfg.accentHex = params.get("accent");
+  if (params.get("secondary")) urlCfg.secondaryHex = params.get("secondary");
   applyConfigToDom();
   if (Object.keys(urlCfg).length) window.__configure(urlCfg);
   if (params.get("render") === "1") window.__setRenderMode(true);
-  var initFps = Number(params.get("fps")) || DEFAULT_FPS;
+  var initFps = resolveFps(params.has("fps") ? params.get("fps") : undefined, false);
   var initFrame = params.has("frame") ? Number(params.get("frame")) : 80;
   renderAt(initFrame, initFps);
 })();

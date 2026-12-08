@@ -25,15 +25,60 @@ class AudioTests(unittest.TestCase):
         self.assertFalse(result["is_clean_asmr"])
         self.assertGreater(result["tonal_contamination_score"], .62)
 
-    def test_project_grids(self):
+    def test_project_grids_legacy_and_muse_wish_blueprint(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/"project.json"
             for fields in ({"bpm":100}, {"tempo":100}, {"meta":{"bpm":100}}):
-                path.write_text(json.dumps(dict(fields, exports={"wav":"mix.wav"})), encoding="utf-8")
+                legacy = dict(
+                    fields,
+                    exports={"wav":"mix.wav"},
+                    sections=[{"name":"intro", "start_beat":0, "end_beat":4}],
+                )
+                path.write_text(json.dumps(legacy), encoding="utf-8")
                 grid = load_beat_grid(path, duration_sec=3)
                 self.assertEqual(grid["beat_times_sec"], [0, .6, 1.2, 1.8, 2.4])
                 self.assertEqual(grid["downbeat_times_sec"], [0, 2.4])
                 self.assertEqual(Path(grid["audio_path"]), path.parent/"mix.wav")
+                self.assertEqual(grid["sections"][0]["end_sec"], 2.4)
+
+            # Real muse-wish-studio blueprint + artifacts format
+            (path.parent / "audio").mkdir()
+            (path.parent / "audio/master.wav").write_bytes(b"RIFF")
+            mw = {
+                "project_id": "mw_test",
+                "blueprint": {
+                    "bpm": 109,
+                    "time_sig": "4/4",
+                    "total_bars": 24,
+                    "sections": [
+                        {"id": "intro_1", "kind": "Intro", "bars": 4, "melody_notes": [{"pitch": 64}]},
+                        {"id": "verse_1", "kind": "Verse", "bars": 8, "chords": [{"symbol": "Fmaj7"}]},
+                        {"id": "chorus_1", "kind": "Chorus", "bars": 8},
+                        {"id": "outro_1", "kind": "Outro", "bars": 4},
+                    ],
+                },
+                "artifacts": {
+                    "export_master_wav": "export/missing.wav",
+                    "master_wav": "audio/master.wav",
+                },
+            }
+            path.write_text(json.dumps(mw), encoding="utf-8")
+            grid_mw = load_beat_grid(path, duration_sec=1.0)
+            self.assertEqual(grid_mw["bpm"], 109.0)
+            self.assertEqual(len(grid_mw["sections"]), 4)
+            self.assertEqual(grid_mw["sections"][0]["start_bar"], 0)
+            self.assertEqual(grid_mw["sections"][0]["end_bar"], 4)
+            self.assertEqual(grid_mw["sections"][0]["end_beat"], 16.0)
+            self.assertAlmostEqual(grid_mw["sections"][-1]["end_sec"], 52.844, places=2)
+            self.assertNotIn("melody_notes", grid_mw["sections"][0])
+            self.assertEqual(Path(grid_mw["audio_path"]), (path.parent / "audio/master.wav").resolve())
+
+            # 3/4 time signature downbeat stride
+            mw_waltz = {"blueprint": {"bpm": 120, "time_sig": "3/4", "sections": [{"id": "s1", "bars": 2}]}}
+            path.write_text(json.dumps(mw_waltz), encoding="utf-8")
+            grid_w = load_beat_grid(path, duration_sec=3.0)
+            self.assertEqual(grid_w["downbeat_times_sec"], [0.0, 1.5])
+            self.assertEqual(grid_w["sections"][0]["end_beat"], 6.0)
 
     def test_snap(self):
         self.assertEqual(snap_cuts_to_beats([.10, .31, .98], [0, .5, 1]), [0, .31, 1])

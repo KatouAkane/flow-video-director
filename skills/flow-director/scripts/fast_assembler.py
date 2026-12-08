@@ -1,6 +1,8 @@
 """Local media tool discovery, argv builders and layered draft export."""
 import json
+import math
 import os
+import re
 import shutil
 import subprocess
 import uuid
@@ -10,6 +12,18 @@ if __package__:
     from .quote_gate import output_path, validate_project_plan
 else:
     from quote_gate import output_path, validate_project_plan
+
+RESOLUTION_TABLE = {
+    "720p": {"16:9": (1280, 720), "9:16": (720, 1280), "1:1": (720, 720)},
+    "1080p": {"16:9": (1920, 1080), "9:16": (1080, 1920), "1:1": (1080, 1080)},
+    "4k": {"16:9": (3840, 2160), "9:16": (2160, 3840), "1:1": (2160, 2160)},
+}
+ALLOWED_MEDIA_EXTS = frozenset({
+    ".mp4", ".mov", ".mkv", ".webm", ".avi",
+    ".png", ".jpg", ".jpeg", ".webp", ".bmp",
+    ".wav", ".mp3", ".m4a", ".aac", ".flac",
+})
+PROTOCOL_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]+:")
 
 
 class ToolResolver:
@@ -46,12 +60,111 @@ class ToolResolver:
 resolve_tool = ToolResolver().resolve_tool
 
 
-def build_upscale_command(input_path, output, mode="tvc_trailer", preview=False, aspect_ratio="16:9"):
+def _unquote_ffconcat_path(raw):
+    text = raw.strip()
+    if not text:
+        raise ValueError("Empty file entry in ffconcat manifest")
+    if text.startswith("'"):
+        out = []
+        i = 0
+        n = len(text)
+        while i < n:
+            if text[i] == "'":
+                i += 1
+                while i < n and text[i] != "'":
+                    out.append(text[i])
+                    i += 1
+                if i >= n:
+                    raise ValueError(f"Unterminated quote in ffconcat file entry: {raw}")
+                i += 1
+            elif text[i] == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+            elif text[i].isspace():
+                break
+            else:
+                out.append(text[i])
+                i += 1
+        return "".join(out)
+    return re.sub(r"\\(.)", r"\1", text)
+
+
+def validate_ffconcat_manifest(manifest_path):
+    manifest = Path(manifest_path).resolve()
+    if not manifest.is_file():
+        raise FileNotFoundError(f"ffconcat manifest not found: {manifest}")
+    members = []
+    for lineno, raw_line in enumerate(manifest.read_text(encoding="utf-8-sig").splitlines(), start=1):
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line == "ffconcat version 1.0":
+            continue
+        parts = line.split(None, 1)
+        directive = parts[0].lower()
+        arg = parts[1].strip() if len(parts) > 1 else ""
+        if directive == "file":
+            unquoted = _unquote_ffconcat_path(arg)
+            if PROTOCOL_RE.match(unquoted) or unquoted.startswith(("\\\\", "//")):
+                raise ValueError(f"ffconcat line {lineno}: remote or protocol URI is forbidden: {unquoted}")
+            candidate = Path(unquoted)
+            resolved = candidate.resolve() if candidate.is_absolute() else (manifest.parent / candidate).resolve()
+            if not resolved.is_file():
+                raise FileNotFoundError(f"ffconcat line {lineno}: local media file not found: {resolved}")
+            if resolved.suffix.lower() not in ALLOWED_MEDIA_EXTS:
+                raise ValueError(f"ffconcat line {lineno}: unapproved media extension: {resolved.name}")
+            members.append(resolved)
+        elif directive in ("duration", "inpoint", "outpoint"):
+            try:
+                val = float(arg)
+            except ValueError as exc:
+                raise ValueError(f"ffconcat line {lineno}: invalid numeric value for {directive}") from exc
+            if not math.isfinite(val) or (val <= 0 if directive == "duration" else val < 0):
+                raise ValueError(f"ffconcat line {lineno}: out-of-range value for {directive}: {val}")
+        else:
+            raise ValueError(f"ffconcat line {lineno}: disallowed directive: {directive}")
+    if not members:
+        raise ValueError(f"ffconcat manifest contains no media entries: {manifest}")
+    return members
+
+
+def _ffmpeg_input_args(input_path):
+    if str(input_path).lower().endswith(".ffconcat"):
+        validate_ffconcat_manifest(input_path)
+        return ["-f", "concat", "-safe", "0", "-i", str(Path(input_path).resolve())]
+    return ["-i", str(input_path)]
+
+
+def _has_audio_stream(input_path):
+    input_args = _ffmpeg_input_args(input_path)
+    try:
+        ffprobe = resolve_tool("ffprobe")
+    except FileNotFoundError:
+        ffmpeg = resolve_tool("ffmpeg")
+        probe = [ffmpeg, "-v", "error", *input_args, "-map", "0:a:0", "-t", "0.05", "-f", "null", "-"]
+        res = subprocess.run(probe, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return res.returncode == 0
+    probe = [
+        ffprobe, "-v", "error", *input_args,
+        "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0",
+    ]
+    res = subprocess.run(probe, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    return res.returncode == 0 and isinstance(res.stdout, str) and bool(res.stdout.strip())
+
+
+def build_upscale_command(input_path, output, mode="tvc_trailer", preview=False, aspect_ratio="16:9", fps=None):
     dest = str(output_path(output))
+    if aspect_ratio not in RESOLUTION_TABLE["4k"]:
+        raise ValueError(f"Unsupported aspect_ratio: {aspect_ratio}")
     if preview:
-        size = {"9:16":"2160:3840", "16:9":"3840:2160", "1:1":"2160:2160"}[aspect_ratio]
-        return [resolve_tool("ffmpeg"), "-y", "-i", str(input_path), "-t", "2", "-vf",
-                f"scale={size}:flags=lanczos,cas=0.4", dest]
+        w, h = RESOLUTION_TABLE["4k"][aspect_ratio]
+        cmd = [resolve_tool("ffmpeg"), "-y", *_ffmpeg_input_args(input_path), "-t", "2", "-vf",
+               f"scale={w}:{h}:flags=lanczos,cas=0.4"]
+        if fps is not None:
+            if isinstance(fps, bool) or not math.isfinite(float(fps)) or float(fps) <= 0:
+                raise ValueError("fps must be a positive number")
+            cmd += ["-r", str(fps)]
+        return cmd + ["-pix_fmt", "yuv420p", dest]
     model = "realesr-animevideov3" if mode == "live_wallpaper" else "realesrgan-x4plus"
     return [resolve_tool("realesrgan-ncnn-vulkan"), "-i", str(input_path), "-o", dest,
             "-t", "256", "-s", "4", "-n", model]
@@ -68,38 +181,61 @@ def _encoder(video_input, prefer_nvenc, hevc):
 
 
 def build_ffmpeg_assemble_command(input_path, out_mp4, audio_path=None, prefer_nvenc=True, hevc=False,
-                                  fps=None, mix_original=False):
+                                  fps=None, mix_original=False, aspect_ratio="16:9", target_resolution=None):
+    if aspect_ratio not in RESOLUTION_TABLE["4k"]:
+        raise ValueError(f"Unsupported aspect_ratio: {aspect_ratio}")
+    if target_resolution is not None and target_resolution not in RESOLUTION_TABLE:
+        raise ValueError(f"Unsupported target_resolution: {target_resolution}")
+    if fps is not None and (isinstance(fps, bool) or not math.isfinite(float(fps)) or float(fps) <= 0):
+        raise ValueError("fps must be a positive number")
     ffmpeg = resolve_tool("ffmpeg")
     dest = str(output_path(out_mp4))
-    cmd = [ffmpeg, "-y"]
-    if str(input_path).lower().endswith(".ffconcat"):
-        cmd += ["-f", "concat", "-safe", "0"]
-    cmd += ["-i", str(input_path)]
+    cmd = [ffmpeg, "-y", *_ffmpeg_input_args(input_path)]
     codec = _encoder(cmd, prefer_nvenc, hevc)
     norm = "loudnorm=I=-14:TP=-1.5:LRA=11"
+    vfilter = None
+    if target_resolution is not None:
+        w, h = RESOLUTION_TABLE[target_resolution][aspect_ratio]
+        vfilter = f"scale={w}:{h}:flags=lanczos:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1"
     if audio_path:
-        cmd += ["-stream_loop", "-1", "-i", str(audio_path), "-map", "0:v:0"]
-        if mix_original:
-            cmd += ["-filter_complex", f"[0:a][1:a]amix=inputs=2:duration=longest,{norm}[mix]", "-map", "[mix]"]
+        should_mix = bool(mix_original) and _has_audio_stream(input_path)
+        if should_mix:
+            cmd += ["-i", str(audio_path)]
+            amix = f"[1:a:0]aloop=loop=-1:size=2e9[bgm];[0:a:0][bgm]amix=inputs=2:duration=first:normalize=0,{norm}[mix]"
+            if vfilter:
+                cmd += ["-filter_complex", f"[0:v:0]{vfilter}[vout];{amix}", "-map", "[vout]", "-map", "[mix]"]
+            else:
+                cmd += ["-filter_complex", amix, "-map", "0:v:0", "-map", "[mix]"]
         else:
-            cmd += ["-map", "1:a:0", "-af", norm]
+            cmd += ["-stream_loop", "-1", "-i", str(audio_path), "-map", "0:v:0", "-map", "1:a:0"]
+            if vfilter:
+                cmd += ["-vf", vfilter]
+            cmd += ["-af", norm]
         cmd += ["-shortest"]
     else:
-        cmd += ["-map", "0:v:0", "-map", "0:a?", "-af", norm]
-    if fps:
+        cmd += ["-map", "0:v:0"]
+        if vfilter:
+            cmd += ["-vf", vfilter]
+        cmd += ["-map", "0:a?", "-af", norm]
+    if fps is not None:
         cmd += ["-r", str(fps)]
     return cmd + ["-c:v", codec, "-pix_fmt", "yuv420p", "-c:a", "aac", dest]
 
 
 def build_making_of_command(before_media, after_media, out_mp4, aspect_ratio="16:9"):
-    vertical = aspect_ratio == "9:16"
-    w, h = (720, 640) if vertical else (640, 720)
+    layouts = {
+        "16:9": (640, 720, "hstack"),
+        "9:16": (720, 640, "vstack"),
+        "1:1": (540, 1080, "hstack"),
+    }
+    if aspect_ratio not in layouts:
+        raise ValueError(f"Unsupported aspect_ratio: {aspect_ratio}")
+    w, h, layout = layouts[aspect_ratio]
     streams = []
     for i, label in enumerate(("Reference", "Final")):
         streams.append(f"[{i}:v]fps=50,scale={w}:{h}:force_original_aspect_ratio=decrease,"
                        f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,"
                        f"drawtext=text={label}:x=12:y=12:fontcolor=white:box=1:boxcolor=black[v{i}]")
-    layout = "vstack" if vertical else "hstack"
     streams.append(f"[v0][v1]{layout}=shortest=1[v]")
     still = Path(before_media).suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}
     return [resolve_tool("ffmpeg"), "-y", *(["-loop", "1"] if still else []), "-i", str(before_media),
@@ -131,7 +267,21 @@ def export_jianying_draft_minimal(plan, resolved_clips, out_draft_dir):
             source_timerange=dict(start=source_start, duration=duration),
             target_timerange=dict(start=start, duration=duration)))
 
-    by_id = {clip["shot_id"]:clip for clip in resolved_clips}
+    if not isinstance(resolved_clips, list):
+        raise ValueError("resolved_clips must be a list")
+    planned_ids = {shot["shot_id"] for shot in plan["shots"]}
+    by_id = {}
+    for clip in resolved_clips:
+        if not isinstance(clip, dict) or not isinstance(clip.get("shot_id"), str) or not clip["shot_id"].strip():
+            raise ValueError("Each resolved clip must be an object with a non-empty shot_id")
+        if not isinstance(clip.get("path"), str) or not clip["path"].strip():
+            raise ValueError(f"Resolved clip {clip['shot_id']} requires a non-empty path")
+        sid = clip["shot_id"]
+        if sid in by_id:
+            raise ValueError(f"Duplicate resolved clip shot_id: {sid}")
+        if sid not in planned_ids:
+            raise ValueError(f"Unknown clip shot_id not in plan: {sid}")
+        by_id[sid] = clip
     time = 0
     for shot in plan["shots"]:
         sid = shot["shot_id"]

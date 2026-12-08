@@ -11,6 +11,9 @@ from scripts.quote_gate import estimate_quote, render_director_board_html
 class PacksAndBoardTests(unittest.TestCase):
     def test_motion_packs_clean_room_and_deterministic_api(self):
         packs_dir = ROOT / "skills/flow-director/packs"
+        root_license = (ROOT / "LICENSE").read_text(encoding="utf-8")
+        self.assertIn("MIT License", root_license)
+        self.assertIn("Copyright", root_license)
         expected = {
             "pack_01_tvc_macro": (50, "9:16"),
             "pack_02_product_launch": (60, "16:9"),
@@ -20,10 +23,15 @@ class PacksAndBoardTests(unittest.TestCase):
             meta = json.loads((pack_root / "pack.json").read_text(encoding="utf-8"))
             self.assertEqual(meta["pack_id"], pack_id)
             self.assertEqual(meta["license"], "MIT")
+            self.assertEqual(meta["license_file"], "LICENSE")
             self.assertFalse(meta["external_network_dependencies"])
             self.assertEqual(meta["default_fps"], fps)
             self.assertEqual(meta["default_aspect_ratio"], aspect)
             self.assertGreaterEqual(len(meta["scenes"]), 3)
+
+            lic_text = (pack_root / "LICENSE").read_text(encoding="utf-8")
+            self.assertIn("MIT License", lic_text)
+            self.assertIn("Copyright", lic_text)
 
             html_text = (pack_root / "index.html").read_text(encoding="utf-8")
             css_text = (pack_root / "styles.css").read_text(encoding="utf-8")
@@ -33,13 +41,29 @@ class PacksAndBoardTests(unittest.TestCase):
             for content in (html_text, css_text, js_text):
                 self.assertNotRegex(content, r"https?://")
             self.assertNotIn('type="module"', html_text)
+            # Solid accent colors must use background-color and strict hex validation
+            self.assertNotRegex(css_text, r"\bbackground:\s*var\(--accent\)")
+            self.assertIn("background-color: var(--accent);", css_text)
+            # 16:9 preview uses flex-safe height + width:auto constrained by calc(92vw * 9 / 16)
+            self.assertIn("calc(92vw * 9 / 16)", css_text)
+            self.assertIn("width: auto;", css_text)
             for symbol in (
                 "window.__seekFrame",
                 "window.__configure",
                 "window.__setRenderMode",
                 "window.__getTimelineMeta",
+                "sanitizeHexColor",
+                "resolveFps",
             ):
                 self.assertIn(symbol, js_text)
+            if pack_id == "pack_02_product_launch":
+                self.assertIn("features", meta["defaults"])
+                self.assertIn("nextConfig.features", js_text)
+
+    def test_sync_script_distributes_setup_and_validates_target(self):
+        sync_text = (ROOT / "sync-plugin.ps1").read_text(encoding="utf-8")
+        for marker in ("setup_tools.ps1", "LICENSE", "Test-PathOverlap", "StageDir", "flow-video-director"):
+            self.assertIn(marker, sync_text)
 
     def test_skill_markdown_covers_dual_sop_and_ecosystem(self):
         skill_path = ROOT / "skills/flow-director/SKILL.md"
@@ -82,6 +106,9 @@ class PacksAndBoardTests(unittest.TestCase):
             "inbox/S02_amber_flow.mp4",
             "720p",
             "10 Flow",
+            "待用户确认报价",
+            "if (ok)",
+            "已选中，请按 Ctrl+C",
         ):
             self.assertIn(token, html_text)
         self.assertNotIn("<script src", html_text)

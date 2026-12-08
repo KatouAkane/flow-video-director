@@ -55,40 +55,49 @@ body[data-guide="0"] .safe-guide {
   position: relative;
   overflow: hidden;
   container-type: size;
-  background: var(--bg-obsidian);
+  background-color: var(--bg-obsidian);
   border-radius: 14px;
   border: 1px solid rgba(255, 255, 255, 0.1);
   box-shadow: 0 30px 90px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(245, 158, 11, 0.08);
   aspect-ratio: 9 / 16;
-  height: min(79vh, 760px);
-  max-width: 94vw;
+  height: min(79vh, 760px, calc(94vw * 16 / 9));
+  width: auto;
+  min-height: 0;
 }
 
 body[data-aspect="16:9"] .stage {
   aspect-ratio: 16 / 9;
-  width: min(92vw, 1180px);
-  height: auto;
-  max-height: 78vh;
+  height: min(78vh, 660px, calc(92vw * 9 / 16));
+  width: auto;
+  max-width: 92vw;
+  min-height: 0;
 }
 
 body[data-aspect="1:1"] .stage {
   aspect-ratio: 1 / 1;
-  height: min(78vh, 700px);
+  height: min(78vh, 700px, 92vw);
   width: auto;
+  min-height: 0;
 }
 
 body[data-render="1"] .stage {
   border-radius: 0;
   border: none;
   box-shadow: none;
-  height: 100vh;
-  max-height: 100vh;
-  max-width: 100vw;
+  height: min(100vh, calc(100vw * 16 / 9));
+  width: auto;
+  max-height: none;
+  max-width: none;
 }
 
 body[data-render="1"][data-aspect="16:9"] .stage {
-  width: min(100vw, calc(100vh * 16 / 9));
-  height: auto;
+  height: min(100vh, calc(100vw * 9 / 16));
+  width: auto;
+}
+
+body[data-render="1"][data-aspect="1:1"] .stage {
+  height: min(100vh, 100vw);
+  width: auto;
 }
 
 .bg-base {
@@ -171,7 +180,7 @@ body[data-render="1"][data-aspect="16:9"] .stage {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--accent);
+  background-color: var(--accent);
   box-shadow: 0 0 12px var(--accent);
 }
 
@@ -314,7 +323,7 @@ body[data-aspect="16:9"] .headline {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--accent);
+  background-color: var(--accent);
   box-shadow: 0 0 14px var(--accent);
 }
 
@@ -530,7 +539,7 @@ body[data-aspect="16:9"] .headline {
 }
 
 .dock-btn-primary {
-  background: var(--accent);
+  background-color: var(--accent);
   color: #0B0E14;
   border-color: var(--accent);
 }

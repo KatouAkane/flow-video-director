@@ -55,39 +55,48 @@ body[data-render="1"] .preview-dock {
   position: relative;
   overflow: hidden;
   container-type: size;
-  background: var(--bg-canvas);
+  background-color: var(--bg-canvas);
   border-radius: 14px;
   border: 1px solid rgba(255, 255, 255, 0.1);
   box-shadow: 0 32px 96px rgba(0, 0, 0, 0.72);
   aspect-ratio: 16 / 9;
-  width: min(92vw, 1160px);
-  max-height: 78vh;
+  height: min(78vh, 660px, calc(92vw * 9 / 16));
+  width: auto;
+  max-width: 92vw;
+  min-height: 0;
 }
 
 body[data-aspect="9:16"] .stage {
   aspect-ratio: 9 / 16;
-  height: min(79vh, 760px);
+  height: min(79vh, 760px, calc(94vw * 16 / 9));
   width: auto;
-  max-width: 94vw;
+  min-height: 0;
 }
 
 body[data-aspect="1:1"] .stage {
   aspect-ratio: 1 / 1;
-  height: min(78vh, 700px);
+  height: min(78vh, 700px, 92vw);
   width: auto;
+  min-height: 0;
 }
 
 body[data-render="1"] .stage {
   border-radius: 0;
   border: none;
   box-shadow: none;
-  width: min(100vw, calc(100vh * 16 / 9));
-  height: auto;
-  max-height: 100vh;
+  height: min(100vh, calc(100vw * 9 / 16));
+  width: auto;
+  max-height: none;
+  max-width: none;
 }
 
 body[data-render="1"][data-aspect="9:16"] .stage {
-  height: 100vh;
+  height: min(100vh, calc(100vw * 16 / 9));
+  width: auto;
+}
+
+body[data-render="1"][data-aspect="1:1"] .stage {
+  height: min(100vh, 100vw);
   width: auto;
 }
 
@@ -173,7 +182,7 @@ body[data-render="1"][data-aspect="9:16"] .stage {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--accent);
+  background-color: var(--accent);
   box-shadow: 0 0 10px var(--accent);
 }
 
@@ -779,7 +788,7 @@ body[data-aspect="9:16"] .steps-grid {
 }
 
 .dock-btn-primary {
-  background: var(--accent);
+  background-color: var(--accent);
   color: #082F49;
   border-color: var(--accent);
 }

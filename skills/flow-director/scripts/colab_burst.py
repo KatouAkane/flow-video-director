@@ -53,9 +53,25 @@ finally:
 
 
 def generate_colab_job_bundle(job_spec, out_dir):
+    if not isinstance(job_spec, dict):
+        raise ValueError("job_spec must be a JSON object")
     command = job_spec.get("command")
-    if not isinstance(command, list) or not command or not all(isinstance(arg, str) for arg in command):
-        raise ValueError("job_spec.command must be a nonempty argv list")
+    if (not isinstance(command, list) or not command
+            or not all(isinstance(arg, str) and "\x00" not in arg for arg in command)
+            or not command[0].strip()):
+        raise ValueError("job_spec.command must be a nonempty argv list with a non-empty executable")
+    models = job_spec.get("models", [])
+    if not isinstance(models, list):
+        raise ValueError("job_spec.models must be a list")
+    for idx, model in enumerate(models):
+        if not isinstance(model, dict):
+            raise ValueError(f"job_spec.models[{idx}] must be an object")
+        mpath = model.get("path")
+        mbytes = model.get("expected_bytes")
+        if not isinstance(mpath, str) or not mpath.strip() or "\x00" in mpath:
+            raise ValueError(f"job_spec.models[{idx}].path must be a non-empty string")
+        if isinstance(mbytes, bool) or not isinstance(mbytes, int) or mbytes < 0:
+            raise ValueError(f"job_spec.models[{idx}].expected_bytes must be a non-negative integer")
     dest = output_path(out_dir)
     runner = output_path(dest/"colab_runner.py")
     manifest = output_path(dest/"job_manifest.json")

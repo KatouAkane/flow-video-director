@@ -4,6 +4,7 @@
   "display_name_zh": "黑曜石微距流体商业字卡模板",
   "version": "0.1.0",
   "license": "MIT",
+  "license_file": "LICENSE",
   "entry": "index.html",
   "default_fps": 50,
   "duration_sec": 8.0,

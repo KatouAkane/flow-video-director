@@ -4,6 +4,7 @@
   "display_name_zh": "开源项目/桌面软件首发宣传片模板",
   "version": "0.1.0",
   "license": "MIT",
+  "license_file": "LICENSE",
   "entry": "index.html",
   "default_fps": 60,
   "duration_sec": 10.0,
@@ -31,6 +32,12 @@
     "installCmd": ".\\sync-plugin.ps1; python -m unittest discover -s tests",
     "accentHex": "#38BDF8",
     "secondaryHex": "#F59E0B",
-    "aspectRatio": "16:9"
+    "aspectRatio": "16:9",
+    "features": [
+      { "tag": "GATE 0", "title": "事前积分报价熔断", "desc": ">200 积分强制二次确认 · 零静默扣费" },
+      { "tag": "GATE 3", "title": "Clean Base Patch", "desc": "环带线性亮度对齐 + 升余弦羽化无损去水印" },
+      { "tag": "HARDWARE", "title": "RTX 5070 · -t 256", "desc": "8GB 显存分块防溢出 · NVENC 硬编极速直出" },
+      { "tag": "ECOSYSTEM", "title": "双生态松耦合联动", "desc": "音愿工坊 BPM 卡点 · 潮路文库锁脸直通壁纸" }
+    ]
   }
 }

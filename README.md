@@ -1,6 +1,6 @@
 # Flow Video Director · 合规商业大片与 4K 动态壁纸导演台
 
-> **版本**：`v0.1.0`（`M2` 全链路 SOP + 双 MIT 代码动效包 + 双主题导演台交付，待 `R1` 红队盲审封版）  
+> **版本**：`v0.1.0`（`R1` 全仓红队问题全量修复完毕，待 `R2` 复审封版）  
 > **硬件靶向**：Windows 11 + **NVIDIA GeForce RTX 5070 Laptop GPU（8GB VRAM · Blackwell `NVENC`）** + 弹性 Colab（`L4 22.5G` / `A100 80G`）安全卸载  
 > **许可证合规**：100% `MIT` / `Apache-2.0` 洁净室架构（零外网 CDN 强依赖、零 `cv2` 依赖）
 
@@ -27,7 +27,7 @@
 ## 常用 CLI 与部署命令
 
 ```powershell
-# 1. 运行离线回归单测门禁（36 项确定性用例，零 cv2 / 零外网）
+# 1. 运行离线回归单测门禁（零 cv2 / 零外网）
 python -m unittest discover -s tests -p "test_*.py" -v
 
 # 2. 校验与报价示例工程 / 生成亮暗双主题离线导演台

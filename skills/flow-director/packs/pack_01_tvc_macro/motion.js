@@ -3,6 +3,8 @@
 
   var DEFAULT_FPS = 50;
   var DURATION_SEC = 8.0;
+  var DEFAULT_ACCENT_HEX = "#F59E0B";
+  var HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
   var SCENES = [
     { id: "hook_title", label: "Hook Title", startSec: 0.0, endSec: 2.2 },
     { id: "macro_sweep", label: "Macro Sheen Sweep", startSec: 2.2, endSec: 5.2 },
@@ -129,6 +131,23 @@
       " S 540 " + endY.toFixed(2) + ", 650 " + (245 + Math.sin(t * 1.3) * 18).toFixed(2);
   }
 
+  function sanitizeHexColor(value, fallback) {
+    if (typeof value !== "string") return fallback;
+    var trimmed = value.trim();
+    return HEX_COLOR_RE.test(trimmed) ? trimmed.toUpperCase() : fallback;
+  }
+
+  function resolveFps(fps, allowInherit) {
+    if (fps === undefined) {
+      return allowInherit ? state.fps : DEFAULT_FPS;
+    }
+    if (fps === null || fps === "") {
+      return DEFAULT_FPS;
+    }
+    var n = Number(fps);
+    return (Number.isFinite(n) && n > 0) ? n : DEFAULT_FPS;
+  }
+
   function applyConfigToDom() {
     els.eyebrowText.textContent = config.eyebrow;
     els.headline.textContent = config.headline;
@@ -137,6 +156,7 @@
     els.kvHeadline.textContent = config.headline;
     els.kvSubline.textContent = config.subline;
     els.kvBadge.textContent = config.kvBadge;
+    config.accentHex = sanitizeHexColor(config.accentHex, DEFAULT_ACCENT_HEX);
     document.documentElement.style.setProperty("--accent", config.accentHex);
     els.body.dataset.aspect = config.aspectRatio;
     document.querySelectorAll("[data-aspect-btn]").forEach(function (btn) {
@@ -145,7 +165,7 @@
   }
 
   function renderAt(frame, fps) {
-    var safeFps = Number(fps) > 0 ? Number(fps) : DEFAULT_FPS;
+    var safeFps = resolveFps(fps, false);
     var totalFrames = Math.round(DURATION_SEC * safeFps);
     var clampedFrame = clamp(Math.round(Number(frame) || 0), 0, totalFrames);
     var t = clamp(clampedFrame / safeFps, 0, DURATION_SEC);
@@ -298,13 +318,15 @@
   // Deterministic Public API
   window.__seekFrame = function (frame, fps) {
     stopPlayback();
-    return renderAt(frame, fps || state.fps);
+    return renderAt(frame, resolveFps(fps, true));
   };
 
   window.__configure = function (nextConfig) {
     if (nextConfig && typeof nextConfig === "object") {
       Object.keys(config).forEach(function (key) {
-        if (typeof nextConfig[key] === "string" && nextConfig[key].trim()) {
+        if (key === "accentHex") {
+          config.accentHex = sanitizeHexColor(nextConfig.accentHex, config.accentHex);
+        } else if (typeof nextConfig[key] === "string" && nextConfig[key].trim()) {
           config[key] = nextConfig[key].trim();
         }
       });
@@ -395,7 +417,7 @@
   applyConfigToDom();
   if (Object.keys(urlCfg).length) window.__configure(urlCfg);
   if (params.get("render") === "1") window.__setRenderMode(true);
-  var initFps = Number(params.get("fps")) || DEFAULT_FPS;
+  var initFps = resolveFps(params.has("fps") ? params.get("fps") : undefined, false);
   var initFrame = params.has("frame") ? Number(params.get("frame")) : 52;
   renderAt(initFrame, initFps);
 })();

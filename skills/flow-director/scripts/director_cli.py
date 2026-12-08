@@ -11,6 +11,11 @@ if not __package__:
 
 from . import audio_sync, clean_patch, colab_burst, fast_assembler, frame_qa, quote_gate
 
+ALLOWED_ACTIONS = frozenset({
+    "validate", "quote", "board", "export-draft", "qa-cutout",
+    "qa-frames", "clean-patch", "audio-plan", "colab-pack", "assemble",
+})
+
 
 def read_json(path):
     return json.loads(Path(path).read_text(encoding="utf-8-sig"))
@@ -54,6 +59,10 @@ def parser():
     p.add_argument("--out", required=True)
     p.add_argument("--audio")
     p.add_argument("--aspect-ratio", choices=["16:9","9:16","1:1"], default="16:9")
+    p.add_argument("--resolution", choices=["720p", "1080p", "4k"], default=None)
+    p.add_argument("--fps", type=int, choices=[24, 30, 50, 60], default=None)
+    p.add_argument("--mix-original", action="store_true", help="保留并混入已核验干净的原声轨（源有音轨时生效）")
+    p.add_argument("--hevc", action="store_true", help="优先尝试 HEVC 编码")
     opts = p.add_mutually_exclusive_group()
     opts.add_argument("--making-of", metavar="REFERENCE")
     opts.add_argument("--preview", action="store_true")
@@ -64,6 +73,8 @@ def parser():
 def main(argv=None):
     args = parser().parse_args(argv)
     try:
+        if args.action not in ALLOWED_ACTIONS:
+            raise ValueError(f"[REDLINE_VIOLATION] unauthorized action: {args.action}")
         if hasattr(args, "plan"):
             plan = read_json(args.plan)
             errors = quote_gate.validate_project_plan(plan, getattr(args, "out", None))
@@ -95,9 +106,15 @@ def main(argv=None):
             if args.making_of:
                 cmd = fast_assembler.build_making_of_command(args.making_of, args.input, args.out, args.aspect_ratio)
             elif args.preview:
-                cmd = fast_assembler.build_upscale_command(args.input, args.out, preview=True, aspect_ratio=args.aspect_ratio)
+                cmd = fast_assembler.build_upscale_command(
+                    args.input, args.out, preview=True, aspect_ratio=args.aspect_ratio, fps=args.fps
+                )
             else:
-                cmd = fast_assembler.build_ffmpeg_assemble_command(args.input, args.out, args.audio, not args.cpu)
+                cmd = fast_assembler.build_ffmpeg_assemble_command(
+                    args.input, args.out, args.audio, prefer_nvenc=not args.cpu, hevc=args.hevc,
+                    fps=args.fps, mix_original=args.mix_original, aspect_ratio=args.aspect_ratio,
+                    target_resolution=args.resolution,
+                )
             subprocess.run(cmd, check=True)
             result = args.out
         print(json.dumps(result, ensure_ascii=False, indent=2, default=str))

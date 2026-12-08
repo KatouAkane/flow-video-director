@@ -23,7 +23,7 @@ description: >-
    - **强制原生 `720p`**：在官方 `https://flow.google.com/` 下载视频时**必须选择原生 `720p`**，严禁点击云端 `1080p` 超分导出（避免帧间线条抖动与浪费积分）；4K 放大统一由本地 `realesrgan-ncnn-vulkan -t 256` 或合规 Colab 接管。
 2. **目录物理隔离与工具预检**：
    - 默认成片资产根目录：`d:\ai\gemini\视频\projects\<project_id>\`（便携二进制存放于 `d:\ai\gemini\视频\.tools\`，亦支持业务项目 `--out <repo>/assets/video/`）；**严禁**写入本源码仓或 `~/.gemini/config/plugins/`，**严禁**修改 `~/.gemini/config/config.json`。
-   - 首次开拍前运行工具链体检：
+   - **首次开拍前在插件根目录（源码仓或安装态镜像均已随包分发 `setup_tools.ps1`）运行工具链体检**：
      ```powershell
      .\setup_tools.ps1 -CheckOnly
      ```
@@ -42,15 +42,15 @@ description: >-
 
 | 门禁 / 环节 | 子命令与精确参数 | 核心职责与通过判据 |
 | :--- | :--- | :--- |
-| **Gate 0 · 校验** | `python skills/flow-director/scripts/director_cli.py validate --plan <plan.json> [--out <out_dir>]` | 校验 `project_plan.schema.json`、递归扫描 `[REDLINE_VIOLATION]`（爬虫/1080p/越界目录）、拦截 `solid_cream` 液体词冲突 |
-| **Gate 0 · 报价** | `python skills/flow-director/scripts/director_cli.py quote --plan <plan.json>` | 计算 Flow 积分 / CNY / USD / 月度池占比；`>200` Flow 积分须 `double_confirmed: true`；`can_proceed: true` 方可开拍 |
+| **Gate 0 · 校验** | `python skills/flow-director/scripts/director_cli.py validate --plan <plan.json> [--out <out_dir>]` | 校验 `project_plan.schema.json`、显式白名单提供方与镜头类型必填项（含 `watermark_box_norm` 坐标顺序）、中英文红线扫描（爬虫/抓 Cookie/1080p/源码仓与插件目录隔离）与 `solid_cream` 液体词冲突 |
+| **Gate 0 · 报价** | `python skills/flow-director/scripts/director_cli.py quote --plan <plan.json>` | 计算 Flow 积分 / CNY / USD / 月度池占比；有效阈值锁顶 `<= 200` Flow 积分（超额须 `double_confirmed: true`）；模板默认 `approved_by_user: false`，仅人工确认后 `can_proceed: true` |
 | **离线导演台** | `python skills/flow-director/scripts/director_cli.py board --plan <plan.json> --out <proj>/director_board.html` | 生成零外网、亮/暗双主题交互导演板（报价卡 + 编译后 5 块式 Prompt 一键复制 + 参考帧缩略图 + `inbox/<shot_id>.mp4` 落盘清单） |
 | **Gate 1 · 验白边** | `python skills/flow-director/scripts/director_cli.py qa-cutout --image <rgba.png> [--out <proj>/qa/cut_dark_matte_check.jpg]` | 铺 `#111111` 深暗底检测半透明边缘白边比例，`halo_ratio <= 0.08` 判定 `passed: true` |
 | **Gate 2 · 跳帧/截尾/接缝** | `python skills/flow-director/scripts/director_cli.py qa-frames --video <raw.mp4> --fps <fps> [--window <sec>] [--check-loop-seam] [--contact-sheet <proj>/qa/sheet.jpg]` | 逐帧灰度位移捕获周期倍步跳帧（`>1.85x` 局部中位数）与尾部崩坏，自动计算 0 积分最佳截尾窗 `[trim_start_sec, trim_end_sec]`，导出 `4x3` 接触表；开启 `--check-loop-seam` 校验首尾 `seam_mse` |
 | **Gate 3 · 无损去水印** | `python skills/flow-director/scripts/director_cli.py clean-patch --frames-dir <raw_frames/> --clean-base <clean_base.png> [--box 0.86 0.88 0.995 0.995] [--feather 12] --out <patched_frames/>` | 从无水印高清原画裁取对应角区，经外围干净环带逐通道线性亮度对齐 + 二维升余弦羽化回贴，零糊块、零帧间闪烁 |
 | **配乐节拍网格** | `python skills/flow-director/scripts/director_cli.py audio-plan [--bgm-project <muse_wish/project.json>] [--wav <bgm.wav>] [--duration 22.0]` | 读取 `muse-wish-studio` `project.json` 的 `bpm`/段落或纯 `NumPy` 提取 WAV 鼓点，输出 `beat_times_sec` 与 `downbeat_times_sec` |
 | **Colab 安全打包** | `python skills/flow-director/scripts/director_cli.py colab-pack --job-spec <job_spec.json> --out <proj>/colab_bundle/` | 编译 `colab_runner.py` + `job_manifest.json`（含本机裸跑 `ImportError` 诊断、字节大小校验、顶层 `finally: runtime.unassign()`） |
-| **快轨合片 / 预览 / 花絮** | `python skills/flow-director/scripts/director_cli.py assemble --input <in_or_ffconcat> --out <out.mp4> [--audio <bgm.wav>] [--aspect-ratio 16:9\|9:16\|1:1] [--preview \| --making-of <ref_media>] [--cpu]` | 自动带 `-y` 幂等覆盖：`--preview` 走 2 秒 Lanczos+CAS 快检；常规压片自动探测 `h264_nvenc` + `-14 LUFS` 响度标准化；`--making-of` 一键导出分屏幕后对比花絮 |
+| **快轨合片 / 预览 / 花絮** | `python skills/flow-director/scripts/director_cli.py assemble --input <in_or_ffconcat> --out <out.mp4> [--audio <bgm.wav>] [--mix-original] [--aspect-ratio 16:9\|9:16\|1:1] [--resolution 720p\|1080p\|4k] [--fps 24\|30\|50\|60] [--hevc] [--preview \| --making-of <ref_media>] [--cpu]` | 自动带 `-y` 幂等覆盖并统一校验本地 `.ffconcat` 清单（支持带空格 Windows 绝对路径、禁用远端 URI）：`--preview` 走 2 秒 Lanczos+CAS 快检；常规压片显式套用 `--resolution` / `--fps`、`h264_nvenc` 与 `-14 LUFS`（传 `--mix-original` 且源有音轨时混入干净原声）；`--making-of` 按 `16:9`（1280×720）/ `9:16`（720×1280）/ `1:1`（1080×1080）输出分屏花絮 |
 | **剪映草稿导出** | `python skills/flow-director/scripts/director_cli.py export-draft --plan <plan.json> --clips <clips.json> --out <proj>/jianying_draft/` | 导出零重依赖 `draft_content.json` + `draft_meta_info.json`（视频轨 / 字卡轨 / 纯净 ASMR 轨 / BGM 轨微秒时间轴） |
 
 > **补充引擎模块直调（按需在 Python 单行命令调用）**：
@@ -105,14 +105,14 @@ python skills/flow-director/scripts/director_cli.py qa-frames `
 - 若仅末尾出现穿帮，直接使用 `[trim_start_sec, trim_end_sec]` 零积分截尾救片，无需重抽。
 
 ### Step A4｜音频提纯、节拍对齐与 NVENC 快轨交付（含一鱼两吃）
-1. 跑 `audio-plan` 获取 BGM 节拍网格（详见第七节），对 Veo 原始音轨跑 `evaluate_asmr_purity` 剔除混入钢琴/音乐的脏原声。
-2. 先跑 **2 秒极速预览**验证画面比例与锐度：
+1. 跑 `audio-plan` 获取 BGM 节拍网格（详见第七节），对 Veo 原始音轨跑 `evaluate_asmr_purity` 剔除混入钢琴/音乐的脏原声；仅当确认 `is_clean_asmr: true` 时在 `assemble` 传入 `--mix-original` 保留原声混音。
+2. 先跑 **2 秒极速预览**验证画面比例与锐度（与正式压片共用本地 `.ffconcat` 校验器，兼容带空格路径）：
    ```powershell
-   python skills/flow-director/scripts/director_cli.py assemble --input "$Proj\work\timeline.ffconcat" --out "$Proj\output\preview_2s.mp4" --aspect-ratio 9:16 --preview
+   python skills/flow-director/scripts/director_cli.py assemble --input "$Proj\work\timeline.ffconcat" --out "$Proj\output\preview_2s.mp4" --aspect-ratio 9:16 --fps 50 --preview
    ```
-3. 跑 **RTX 5070 NVENC 正式压片（自动 `-14 LUFS`）** + **一鱼两吃分屏花絮**：
+3. 跑 **RTX 5070 NVENC 正式压片（显式指定目标分辨率/帧率与 `-14 LUFS`，按需加 `--mix-original`）** + **一鱼两吃分屏花絮**：
    ```powershell
-   python skills/flow-director/scripts/director_cli.py assemble --input "$Proj\work\timeline.ffconcat" --audio "$Proj\work\bgm.wav" --out "$Proj\output\final_tvc.mp4" --aspect-ratio 9:16
+   python skills/flow-director/scripts/director_cli.py assemble --input "$Proj\work\timeline.ffconcat" --audio "$Proj\work\bgm.wav" --mix-original --out "$Proj\output\final_tvc.mp4" --aspect-ratio 9:16 --resolution 1080p --fps 50
    python skills/flow-director/scripts/director_cli.py assemble --input "$Proj\output\final_tvc.mp4" --making-of "$Proj\qa\S02_contact_sheet.jpg" --out "$Proj\output\making_of_split.mp4" --aspect-ratio 9:16
    ```
 4. 若 `export_jianying_draft: true`，再执行 `export-draft` 导出剪映可精修分层草稿。
@@ -166,9 +166,10 @@ python skills/flow-director/scripts/director_cli.py qa-frames `
      python skills/flow-director/scripts/director_cli.py colab-pack --job-spec "$Proj\work\colab_job.json" --out "$Proj\colab_bundle"
      ```
      在 Colab 执行 `colab_runner.py`（自动校验权重字节数并在 `finally:` 100% 调用 `runtime.unassign()` 销毁实例）。
-2. 使用 NVENC 封装 4K 成片并一键产出分屏对比花絮：
+2. 使用 NVENC 封装严格 **4K（`3840×2160`）@ `60fps`** 成片（注：`1280×720` 经 `-s 4` 超分为 `5120×2880` 中间帧，由 `assemble --resolution 4k --fps 60` 用 Lanczos 精缩至标准 4K 并锁死帧率），用 `ffprobe` 验收尺寸与帧率，并一键产出分屏对比花絮：
    ```powershell
-   python skills/flow-director/scripts/director_cli.py assemble --input "$Proj\work\upscaled_4k.ffconcat" --out "$Proj\output\wallpaper_4k_60fps.mp4" --aspect-ratio 16:9
+   python skills/flow-director/scripts/director_cli.py assemble --input "$Proj\work\upscaled_4k.ffconcat" --out "$Proj\output\wallpaper_4k_60fps.mp4" --aspect-ratio 16:9 --resolution 4k --fps 60
+   ffprobe -v error -select_streams v:0 -show_entries stream=width,height,r_frame_rate,avg_frame_rate -of default=noprint_wrappers=1 "$Proj\output\wallpaper_4k_60fps.mp4"
    python skills/flow-director/scripts/director_cli.py assemble --input "$Proj\output\wallpaper_4k_60fps.mp4" --making-of "$Proj\input\clean_base_4k.png" --out "$Proj\output\wallpaper_making_of.mp4" --aspect-ratio 16:9
    ```
 
@@ -294,8 +295,11 @@ python skills/flow-director/scripts/director_cli.py qa-frames `
 
 ### 统一确定性时间轴接口（双包完全一致）
 - **URL 启动参数**：支持 `?aspect=9:16|16:9|1:1&render=1&frame=0&fps=50`（`render=1` 自动隐藏预览控制台与安全区辅线，进入纯画布满屏渲染态）。
-- **`window.__configure(config)`**：热更新文案、色板与比例（如 `{ headline, subline, accentHex, aspectRatio, repoSlug, version, features }`）并立即重绘当前帧。
+- **`window.__configure(config)`**：热更新文案、色板与比例并立即重绘当前帧（`accentHex` / `secondaryHex` 严格只接受 `#RGB` / `#RRGGBB` 十六进制颜色，自动拒绝 URL 或非法 CSS 注入）：
+  - **双包共有字段**：`headline`、`subline`、`accentHex`、`aspectRatio`（`"9:16" | "16:9" | "1:1"`）；
+  - **`pack_01_tvc_macro` 专用字段**：`eyebrow`、`kvTagline`、`kvBadge`；
+  - **`pack_02_product_launch` 专用字段**：`badge`、`repoSlug`、`version`、`installCmd`、`secondaryHex`、`features`（长度为 1–4 的卖点徽章数组，每项支持 `{ tag, title, desc }` 或纯标题字符串）。
 - **`window.__setRenderMode(true | false)`**：切换无 HUD 干净渲染模式 / 交互式导演预览模式。
-- **`window.__seekFrame(frame, fps)`**：**确定性核心接口** —— 严格按 `t = frame / fps` 同步计算全部位移、裁切、扫光、SVG 路径与计数插值（绝不依赖系统墙钟），返回 `{ frame, fps, timeSec, progress, sceneId, durationSec }`。
+- **`window.__seekFrame(frame, fps)`**：**确定性核心接口** —— 严格按 `t = frame / fps` 同步计算全部位移、裁切、扫光、SVG 路径与计数插值（绝不依赖系统墙钟；省略 `fps` 继承当前帧率，显式传入 `<= 0` 或非有限值时统一确定性回退至包默认帧率），返回 `{ frame, fps, timeSec, progress, sceneId, durationSec }`。
 - **`window.__getTimelineMeta()`**：返回 `{ packId, version, license, defaultFps, durationSec, totalFrames, aspectRatio, scenes }`。
 - **逐帧合片衔接**：按 `frame = 0 .. totalFrames - 1` 逐帧调用 `window.__seekFrame(frame, fps)` 截图至 `$Proj\work\card_frames\%05d.png`，再用 `director_cli.py assemble` 编入时间线或经 `export-draft` 导入剪映字卡轨。

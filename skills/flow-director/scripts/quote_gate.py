@@ -12,17 +12,71 @@ from pathlib import Path
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[3]
+SOURCE_ROOT = Path(r"d:\ai\gemini\Software Engineering\projects\flow-video-director").resolve()
+PLUGINS_ROOT = (Path.home() / ".gemini" / "config" / "plugins").resolve()
 SCHEMA = json.loads((ROOT / "schemas/project_plan.schema.json").read_text(encoding="utf-8"))
 SHOT = SCHEMA["properties"]["shots"]["items"]
 BLOCKS = tuple(SHOT["properties"]["prompt_5block"]["properties"])
+ALLOWED_MODES = frozenset(SCHEMA["properties"]["mode"]["enum"])
+ALLOWED_PROVIDERS = frozenset(SCHEMA["properties"]["provider"]["enum"])
+ALLOWED_SHOT_KINDS = frozenset(SHOT["properties"]["kind"]["enum"])
+MAX_SINGLE_RUN_THRESHOLD = 200
+HEX_COLOR_RE = re.compile(r"^#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$")
 LOCK = "Strictly locked-off static camera, zero camera movement, zero pan, zero zoom"
 FOLEY = "Pure close-up dry ASMR foley ONLY, strictly NO background music, NO piano, NO voices"
 RED = "[REDLINE_VIOLATION]"
+REDLINE_PATTERN = re.compile(
+    r"gflow-cli|ffroliva|/applications/editroom\.app|\beditroom\.app\b|"
+    r"recaptcha|hcaptcha|turnstile|bypass(?:ing)?[\s_-]+(?:captcha|bot|human)|"
+    r"(?:steal|extract|grab|scrape|dump|harvest|hijack|sniff|read|export|copy|inject|replay|spoof|forge|pull)\w*"
+    r"[\s_-]+(?:[\w-]+[\s_-]+){0,2}(?:browser[\s_-]+)?cookies?|"
+    r"browser[\s_-]+cookies?[\s_-]+(?:dump|extract|steal|grab|export|replay|auth)|"
+    r"(?:抓取|提取|窃取|导出|读取|偷取|复制|劫持|伪造|注入|复用|获取|拦截|抓包)[^\n。；;]{0,12}"
+    r"(?:浏览器|chrome|edge|firefox|账号|登录|会话)?[^\n。；;]{0,8}(?:cookies?|登录态|凭证)|"
+    r"cookies?[^\n。；;]{0,12}(?:抓取|提取|导出|注入|复用|调私有|私有(?:网页)?接口|逆向)|"
+    r"(?:无头|后台|自动|脚本|绕过|破解|代签|打码)[^\n。；;]{0,10}"
+    r"(?:代签|人机验证|验证码|recaptcha|逆向|爬虫|私有(?:网页)?接口)|"
+    r"(?:逆向|爬虫)[^\n。；;]{0,12}(?:私有(?:网页)?接口|flow\.google\.com|网页接口)",
+    re.I,
+)
+
+
+def _norm_path(path):
+    return Path(os.path.expandvars(str(path)).replace("\\", "/")).expanduser().resolve()
+
+
+def _is_within(dest, root):
+    dest_nc = os.path.normcase(str(dest)).rstrip("\\/")
+    root_nc = os.path.normcase(str(root)).rstrip("\\/")
+    return dest_nc == root_nc or dest_nc.startswith(root_nc + os.sep)
+
+
+def forbidden_output_roots():
+    candidates = [ROOT.resolve(), SOURCE_ROOT, PLUGINS_ROOT]
+    extra = os.getenv("FLOW_PROTECTED_ROOTS", "")
+    for item in extra.split(os.pathsep):
+        if item.strip():
+            candidates.append(_norm_path(item.strip()))
+    seen = set()
+    unique = []
+    for root in candidates:
+        key = os.path.normcase(str(root)).rstrip("\\/")
+        if key not in seen:
+            seen.add(key)
+            unique.append(root)
+    return tuple(unique)
+
+
+def assert_allowed_provider(provider):
+    if provider not in ALLOWED_PROVIDERS:
+        raise ValueError(f"{RED} unauthorized provider: {provider!r} (allowed: {sorted(ALLOWED_PROVIDERS)})")
+    return provider
 
 
 def output_path(path):
-    dest = Path(os.path.expandvars(str(path)).replace("\\", "/")).expanduser().resolve()
-    if dest.is_relative_to(ROOT) or "/.gemini/config/plugins/" in (dest.as_posix().lower() + "/"):
+    dest = _norm_path(path)
+    if (any(_is_within(dest, root) for root in forbidden_output_roots())
+            or "/.gemini/config/plugins/" in (dest.as_posix().lower() + "/")):
         raise ValueError(f"{RED} forbidden output: {dest}")
     return dest
 
@@ -34,6 +88,8 @@ def _check(value, spec, loc, errors):
     if not isinstance(value, types[typ]) or (typ in ("number", "integer") and isinstance(value, bool)):
         errors.append(f"{loc}: expected {typ}")
         return
+    if "const" in spec and value != spec["const"]:
+        errors.append(f"{loc}: expected {spec['const']!r}")
     if "enum" in spec and value not in spec["enum"]:
         errors.append(f"{loc}: expected one of {spec['enum']}")
     if typ == "object":
@@ -54,13 +110,18 @@ def _check(value, spec, loc, errors):
     elif typ in ("integer", "number"):
         if not spec.get("minimum", -math.inf) <= value <= spec.get("maximum", math.inf) or not math.isfinite(value):
             errors.append(f"{loc}: outside numeric range")
-    elif "pattern" in spec and not re.fullmatch(spec["pattern"], value):
-        errors.append(f"{loc}: invalid format")
+    elif typ == "string":
+        if "minLength" in spec and len(value.strip()) < spec["minLength"]:
+            errors.append(f"{loc}: must be non-empty")
+        if "pattern" in spec and not re.fullmatch(spec["pattern"], value):
+            errors.append(f"{loc}: invalid format")
 
 
 def _scan(value, loc, errors):
     if isinstance(value, dict):
         for key, item in value.items():
+            if loc == "plan" and key == "provider" and item not in ALLOWED_PROVIDERS:
+                errors.append(f"{RED} {loc}.{key}: unauthorized provider {item!r}")
             if key == "native_download_res" and item != "720p":
                 errors.append(f"{RED} {loc}.{key}: 720p required")
             if key in ("out", "output_dir", "output_path", "out_dir") and isinstance(item, str):
@@ -72,10 +133,13 @@ def _scan(value, loc, errors):
     elif isinstance(value, list):
         for i, item in enumerate(value):
             _scan(item, f"{loc}[{i}]", errors)
-    elif isinstance(value, str) and re.search(
-            r"gflow-cli|ffroliva|/applications/editroom\.app|recaptcha|(?:steal|extract|grab)[ -]+(?:browser[ -]+)?cookies?",
-            value.replace("\\", "/"), re.I):
+    elif isinstance(value, str) and REDLINE_PATTERN.search(value.replace("\\", "/")):
         errors.append(f"{RED} {loc}: prohibited tool or reverse-signing marker")
+
+
+def _has_complete_5block(shot):
+    p5 = shot.get("prompt_5block")
+    return isinstance(p5, dict) and all(isinstance(p5.get(k), str) and bool(p5[k].strip()) for k in BLOCKS)
 
 
 def validate_project_plan(plan, output_dir=None):
@@ -92,9 +156,45 @@ def validate_project_plan(plan, output_dir=None):
     ids = set()
     for shot in plan["shots"]:
         sid = shot["shot_id"]
+        kind = shot["kind"]
         if not sid or re.search(r'[\\/:*?"<>|\x00-\x1f]', sid) or sid.casefold() in ids:
             errors.append(f"invalid or duplicate shot_id: {sid}")
         ids.add(sid.casefold())
+        if kind not in ALLOWED_SHOT_KINDS:
+            errors.append(f"{RED} {sid}: unauthorized shot kind {kind!r}")
+        if "watermark_box_norm" in shot:
+            x0, y0, x1, y1 = shot["watermark_box_norm"]
+            if not (0.0 <= x0 < x1 <= 1.0 and 0.0 <= y0 < y1 <= 1.0) or (x0 <= 0.0 and y0 <= 0.0 and x1 >= 1.0 and y1 >= 1.0):
+                errors.append(f"{sid}: watermark_box_norm must satisfy 0 <= x0 < x1 <= 1, 0 <= y0 < y1 <= 1 and leave a clean ring")
+        typo = shot.get("typography")
+        if isinstance(typo, dict) and "accent_hex" in typo and not HEX_COLOR_RE.fullmatch(typo["accent_hex"]):
+            errors.append(f"{sid}: typography.accent_hex must be #RGB or #RRGGBB")
+        if kind == "flow_loop_wallpaper":
+            if shot.get("lock_same_first_last_frame") is not True:
+                errors.append(f"{sid}: flow_loop_wallpaper requires lock_same_first_last_frame=true")
+            if shot.get("native_download_res") != "720p":
+                errors.append(f"{RED} {sid}: flow_loop_wallpaper requires native_download_res='720p'")
+            if not isinstance(shot.get("clean_base_image"), str) or not shot["clean_base_image"].strip():
+                errors.append(f"{sid}: flow_loop_wallpaper requires non-empty clean_base_image")
+            if "watermark_box_norm" not in shot:
+                errors.append(f"{sid}: flow_loop_wallpaper requires watermark_box_norm")
+            if not _has_complete_5block(shot):
+                errors.append(f"{sid}: flow_loop_wallpaper requires complete prompt_5block")
+        elif kind == "flow_macro_video":
+            if shot.get("native_download_res") != "720p":
+                errors.append(f"{RED} {sid}: flow_macro_video requires native_download_res='720p'")
+            if not shot.get("texture_class"):
+                errors.append(f"{sid}: flow_macro_video requires texture_class")
+            if not _has_complete_5block(shot):
+                errors.append(f"{sid}: flow_macro_video requires complete prompt_5block")
+        elif kind == "code_motion_card":
+            if not (isinstance(typo, dict) and isinstance(typo.get("headline"), str) and typo["headline"].strip()):
+                errors.append(f"{sid}: code_motion_card requires non-empty typography.headline")
+        elif kind == "static_4k_brand":
+            has_img = isinstance(shot.get("clean_base_image"), str) and bool(shot["clean_base_image"].strip())
+            has_hl = isinstance(typo, dict) and isinstance(typo.get("headline"), str) and bool(typo["headline"].strip())
+            if not (has_img or has_hl):
+                errors.append(f"{sid}: static_4k_brand requires clean_base_image or typography.headline")
         positive = " ".join(shot.get("prompt_5block", {}).get(k, "") for k in BLOCKS[:3])
         if (plan["mode"] == "tvc_trailer" and shot.get("texture_class") == "solid_cream"
                 and re.search(r"\b(bubbles?|splash\w*|water waves?)\b", positive, re.I)):
@@ -107,13 +207,21 @@ def estimate_quote(plan):
     credits = 0
     cny = usd = Decimal(0)
     rows = ["|Shot|Model|Candidates|Flow|CNY|USD|", "|---|---|---:|---:|---:|---:|"]
-    budget = {}
-    if not errors:
-        budget = plan.get("quote_budget", {})
-        for shot in plan["shots"]:
+    budget = plan.get("quote_budget", {}) if isinstance(plan, dict) and isinstance(plan.get("quote_budget"), dict) else {}
+    shots = plan.get("shots", []) if isinstance(plan, dict) and isinstance(plan.get("shots"), list) else []
+    provider = plan.get("provider") if isinstance(plan, dict) else None
+    if provider in ALLOWED_PROVIDERS:
+        for shot in shots:
+            if not isinstance(shot, dict) or not isinstance(shot.get("kind"), str) or "duration_sec" not in shot:
+                continue
+            dur = shot["duration_sec"]
             n = shot.get("candidates_multiplier", 1)
-            seconds = Decimal(str(shot["duration_sec"]))
-            model = plan["provider"]
+            if isinstance(dur, bool) or not isinstance(dur, (int, float)) or not math.isfinite(dur) or dur <= 0:
+                continue
+            if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+                continue
+            seconds = Decimal(str(dur))
+            model = provider
             flow = yuan = dollars = 0
             if not shot["kind"].startswith("flow_"):
                 model = shot.get("image_model", "local")
@@ -127,15 +235,24 @@ def estimate_quote(plan):
             credits += flow
             cny += yuan
             usd += dollars
-            rows.append(f"|{shot['shot_id']}|{model}|{n}|{flow}|{yuan}|{dollars}|")
+            rows.append(f"|{shot.get('shot_id', '?')}|{model}|{n}|{flow}|{yuan}|{dollars}|")
     pool = budget.get("monthly_pool_credits", 1000)
-    double = credits > budget.get("single_run_confirm_threshold", 200)
+    if isinstance(pool, bool) or not isinstance(pool, int) or pool < 0:
+        pool = 0
+    configured = budget.get("single_run_confirm_threshold", MAX_SINGLE_RUN_THRESHOLD)
+    effective_threshold = (
+        min(configured, MAX_SINGLE_RUN_THRESHOLD)
+        if isinstance(configured, int) and not isinstance(configured, bool) and configured >= 1
+        else MAX_SINGLE_RUN_THRESHOLD
+    )
+    double = credits > effective_threshold
     proceed = not errors and budget.get("approved_by_user") is True and (not double or budget.get("double_confirmed") is True)
     ratio = round(100 * credits / pool, 3) if pool else None
     rows.append(f"\nTotal: {credits} Flow · CNY {cny} · USD {usd} · Pool {ratio}%"
                 if pool else f"\nTotal: {credits} Flow · CNY {cny} · USD {usd} · Pool unavailable")
     return dict(total_flow_credits=credits, total_cny=float(cny), total_usd=float(usd),
-                pool_ratio_pct=ratio, requires_double_confirm=double, can_proceed=proceed,
+                pool_ratio_pct=ratio, effective_confirm_threshold=effective_threshold,
+                requires_double_confirm=double, can_proceed=proceed,
                 errors=errors, markdown="\n".join(rows))
 
 
@@ -557,6 +674,9 @@ h1 {{
   color: #06281E;
   border-color: var(--ok);
 }}
+:root[data-theme="light"] .btn-copy.is-copied {{
+  color: #FFFFFF;
+}}
 .inbox-check {{
   display: inline-flex;
   align-items: center;
@@ -687,20 +807,37 @@ code {{
       btn.addEventListener("click", async function () {{
         var ok = false;
         try {{
-          await navigator.clipboard.writeText(pre.textContent);
-          ok = true;
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {{
+            await navigator.clipboard.writeText(pre.textContent);
+            ok = true;
+          }} else {{
+            throw new Error("clipboard_unavailable");
+          }}
         }} catch (_err) {{
           var range = document.createRange();
           range.selectNodeContents(pre);
           var sel = window.getSelection();
           sel.removeAllRanges();
           sel.addRange(range);
-          ok = Boolean(document.execCommand && document.execCommand("copy"));
+          try {{
+            ok = Boolean(document.execCommand && document.execCommand("copy"));
+          }} catch (_copyErr) {{
+            ok = false;
+          }}
+          if (!ok) {{
+            sel.removeAllRanges();
+            sel.addRange(range);
+          }}
         }}
-        btn.textContent = ok ? "已复制 ✓" : "已选中，请按 Ctrl+C";
-        btn.classList.toggle("is-copied", ok);
-        copiedSet.add(sid);
-        updateProgress();
+        if (ok) {{
+          btn.textContent = "已复制 ✓";
+          btn.classList.add("is-copied");
+          copiedSet.add(sid);
+          updateProgress();
+        }} else {{
+          btn.textContent = "已选中，请按 Ctrl+C";
+          btn.classList.remove("is-copied");
+        }}
       }});
     }}
   }});
