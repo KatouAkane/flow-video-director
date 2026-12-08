@@ -24,8 +24,9 @@ ALLOWED_MEDIA_EXTS = frozenset({
     ".wav", ".mp3", ".m4a", ".aac", ".flac",
 })
 PROTOCOL_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]+:")
-FFCONCAT_TIME_COLON_RE = re.compile(r"^(?:(\d+):)?(\d{1,2}):(\d{1,2})(?:\.(\d+))?$")
-FFCONCAT_TIME_UNIT_RE = re.compile(r"^(\d+(?:\.\d+)?)(s|ms|us)?$")
+FFCONCAT_INT64_MAX_US = (1 << 63) - 1
+FFCONCAT_TIME_COLON_RE = re.compile(r"^(?:([0-9]{1,4}):)?([0-9]{1,2}):([0-9]{1,2})(?:\.([0-9]*))?$", re.ASCII)
+FFCONCAT_TIME_UNIT_RE = re.compile(r"^([0-9]+)(?:\.([0-9]*))?(s|ms|us)?$", re.ASCII)
 
 
 class ToolResolver:
@@ -99,22 +100,32 @@ def _parse_ffconcat_time(raw, directive, lineno):
         raise ValueError(f"ffconcat line {lineno}: missing time value for {directive}")
     colon = FFCONCAT_TIME_COLON_RE.fullmatch(text)
     if colon:
-        hours = int(colon.group(1) or 0)
+        hours = int(colon.group(1) or "0")
         minutes = int(colon.group(2))
         seconds = int(colon.group(3))
         if minutes >= 60 or seconds >= 60:
             raise ValueError(f"ffconcat line {lineno}: invalid time value for {directive}: {raw}")
-        frac = float("0." + colon.group(4)) if colon.group(4) else 0.0
-        val = hours * 3600.0 + minutes * 60.0 + seconds + frac
+        frac_digits = colon.group(4) or ""
+        frac_us = int(frac_digits[:6].ljust(6, "0")) if frac_digits else 0
+        total_us = (hours * 3600 + minutes * 60 + seconds) * 1_000_000 + frac_us
     else:
         unit_match = FFCONCAT_TIME_UNIT_RE.fullmatch(text)
         if not unit_match:
             raise ValueError(f"ffconcat line {lineno}: invalid time value for {directive}: {raw}")
-        scale = {"s": 1.0, "ms": 1e-3, "us": 1e-6}[unit_match.group(2) or "s"]
-        val = float(unit_match.group(1)) * scale
-    if not math.isfinite(val) or (val <= 0 if directive == "duration" else val < 0):
-        raise ValueError(f"ffconcat line {lineno}: out-of-range value for {directive}: {val}")
-    return val
+        whole = int(unit_match.group(1))
+        frac_digits = unit_match.group(2) or ""
+        unit = unit_match.group(3) or "s"
+        if unit == "s":
+            frac_us = int(frac_digits[:6].ljust(6, "0")) if frac_digits else 0
+            total_us = whole * 1_000_000 + frac_us
+        elif unit == "ms":
+            frac_us = int(frac_digits[:3].ljust(3, "0")) if frac_digits else 0
+            total_us = whole * 1_000 + frac_us
+        else:
+            total_us = whole
+    if total_us > FFCONCAT_INT64_MAX_US or (total_us <= 0 if directive == "duration" else total_us < 0):
+        raise ValueError(f"ffconcat line {lineno}: out-of-range value for {directive}: {raw}")
+    return total_us / 1_000_000.0
 
 
 def validate_ffconcat_manifest(manifest_path):

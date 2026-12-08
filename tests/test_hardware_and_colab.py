@@ -174,16 +174,24 @@ class HardwareTests(unittest.TestCase):
                 f"ffconcat version 1.0\n"
                 f"file '{png.as_posix()}'\nduration 00:00:01.500\n"
                 f"file '{png.as_posix()}'\nduration 01:02.5\n"
+                f"file '{png.as_posix()}'\nduration 1.\n"
+                f"file '{png.as_posix()}'\nduration 1.s\n"
+                f"file '{png.as_posix()}'\nduration 00:00:01.\n"
                 f"file '{png.as_posix()}'\nduration 1.5s\n"
                 f"file '{png.as_posix()}'\nduration 500ms\n"
                 f"file '{png.as_posix()}'\nduration 500000us\n"
+                f"file '{png.as_posix()}'\nduration 9223372036854.775807\n"
+                f"file '{png.as_posix()}'\nduration 9223372036854775807us\n"
                 f"file '{png.as_posix()}'\ninpoint 00:00:00.250\noutpoint 00:00:01.000\n",
                 encoding="utf-8",
             )
-            self.assertEqual(len(fa.validate_ffconcat_manifest(valid_times)), 6)
+            self.assertEqual(len(fa.validate_ffconcat_manifest(valid_times)), 11)
 
-            # Invalid FFmpeg time syntaxes must be rejected
-            for bad_time in ("00:00:60", "00:60:00", ".5", "1.5m", "'00:00:01.500'", "0", "-1"):
+            # Invalid FFmpeg time syntaxes (including full-width digits and int64 microsecond overflow) must be rejected
+            for bad_time in (
+                "00:00:60", "00:60:00", ".5", "1.5m", "'00:00:01.500'", "0", "-1",
+                "\uff11", "9223372036855", "9223372036854.775808", "9223372036854775808us", "00001:00:00",
+            ):
                 bad_tm = Path(tmp) / "bad_time.ffconcat"
                 bad_tm.write_text(
                     f"ffconcat version 1.0\nfile '{png.as_posix()}'\nduration {bad_time}\n",
@@ -419,3 +427,29 @@ class HardwareTests(unittest.TestCase):
                 capture_output=True, text=True,
             )
             self.assertEqual(ff_hhmmss.returncode, 0, ff_hhmmss.stderr)
+
+            # Parity checks on the same valid PNG for trailing decimal, full-width digit, and int64 microsecond bounds
+            parity_cases = [
+                ("trailing_dot", "1.", True),
+                ("int64_max_sec", "9223372036854.775807", True),
+                ("fullwidth_one", "\uff11", False),
+                ("int64_overflow", "9223372036855", False),
+                ("int64_overflow_frac", "9223372036854.775808", False),
+            ]
+            for label, dur_val, expected_ok in parity_cases:
+                p_manifest = root / f"parity_{label}.ffconcat"
+                p_manifest.write_text(
+                    f"ffconcat version 1.0\nfile '{clip_png.as_posix()}'\nduration {dur_val}\nfile '{clip_png.as_posix()}'\n",
+                    encoding="utf-8",
+                )
+                ff_res = subprocess.run(
+                    [ffmpeg, "-v", "error", "-f", "concat", "-safe", "0", "-i", str(p_manifest), "-f", "null", "-"],
+                    capture_output=True, text=True,
+                )
+                if expected_ok:
+                    self.assertEqual(len(fa.validate_ffconcat_manifest(p_manifest)), 2, f"Python should accept {label}={dur_val!r}")
+                    self.assertEqual(ff_res.returncode, 0, f"FFmpeg should accept {label}={dur_val!r}: {ff_res.stderr}")
+                else:
+                    with self.assertRaises(ValueError, msg=f"Python should reject {label}={dur_val!r}"):
+                        fa.validate_ffconcat_manifest(p_manifest)
+                    self.assertNotEqual(ff_res.returncode, 0, f"FFmpeg should reject {label}={dur_val!r}")
