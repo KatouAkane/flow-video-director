@@ -1,0 +1,722 @@
+"""Single-file director board shared by the offline exporter and local Studio."""
+import base64
+import html
+import io
+import json
+import re
+from pathlib import Path
+
+from PIL import Image
+
+if __package__:
+    from . import quote_gate as gate
+else:
+    import quote_gate as gate
+
+
+def esc(value):
+    return html.escape(str(value))
+
+
+def icon(name):
+    paths = {
+        "slate": "M3 10h18v11H3z M3 10l-1-5 18-3 1 5z M7 4l4 4m3-5 4 4M7 15h10M7 18h6",
+        "grid": "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
+        "view": "M2 4h20v16H2z M11 4v16M14 9h5m-5 4h4",
+        "theme": "M12 3a9 9 0 1 0 .01 0 M12 3v18a9 9 0 0 0 0-18",
+        "copy": "M9 8h11v13H9z M5 16H3V3h12v2",
+        "reset": "M4 4v6h6 M4 10a8.5 8.5 0 1 1 1 7",
+        "play": "M6 4v16l13-8z",
+        "wave": "M2 12h4l3-8 5 16 3-8h5",
+        "save": "M4 3h13l4 4v14H4z M8 3v6h8V3 M8 21v-8h9v8",
+        "export": "M5 13v7h14v-7 M12 15V3m-5 5 5-5 5 5",
+        "close": "M5 5l14 14M5 19 19 5",
+        "tick": "M4 13l5 5L20 6",
+        "frame": "M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5 M8 8h8v8H8z",
+    }
+    return (f'<svg class="icon" aria-hidden="true" viewBox="0 0 24 24">'
+            f'<path d="{paths[name]}"/></svg>')
+
+
+def ledger(plan, quote):
+    pool = plan.get("quote_budget", {}).get("monthly_pool_credits", 1000)
+    models = {"flow_browser": "Veo 3.1 Fast / Lite", "flow_inbox": "Veo 3.1 Fast / Lite",
+              "gemini_veo_api": "Veo API", "volcengine_seedance": "Seedance 2.0 mini"}
+    rows = []
+    for shot, item in zip(plan["shots"], quote["items"]):
+        ratio = item["flow"] * 100 / pool if pool else 0
+        model = models.get(item["model"], item["model"])
+        rows.append(f"""<tr class="{shot['kind']}">
+          <th title="{shot['kind']}"><i></i>{esc(item['shot_id'])}</th>
+          <td title="{esc(item['model'])}">{esc(model)}</td>
+          <td>×{item['candidates']}</td><td>{item['flow']}</td>
+          <td>{item['cny']:.2f}</td><td>{item['usd']:.2f}</td>
+          <td><span class="meter"><b style="width:{min(100,ratio)}%"></b></span>
+          {f'{ratio:.2f}%' if pool else '—'}</td></tr>""")
+    ratio = quote["pool_ratio_pct"]
+    return f"""<details class="panel ledger" open>
+    <summary><span class="eyebrow">GATE 0</span> 制片报价
+      <strong>{quote['total_flow_credits']} Flow</strong>
+      <span>¥ {quote['total_cny']:.2f}　$ {quote['total_usd']:.2f}</span>
+      <span class="push">月池 {pool:,}　{f'{ratio:g}%' if ratio is not None else '—'}</span></summary>
+    <div class="scroll"><table><thead><tr><th>镜头</th><th>模型 / 通道</th><th>抽卡</th>
+    <th>积分</th><th>CNY</th><th>USD</th><th>月池占比</th></tr></thead>
+    <tbody>{''.join(rows)}</tbody></table></div>
+    <details class="source"><summary>Markdown 报价单</summary>
+    <button data-copy=".quote-markdown">{icon('copy')}复制报价</button>
+    <pre class="quote-markdown">{esc(quote['markdown'])}</pre></details></details>"""
+
+
+def timeline(shots):
+    duration = sum(s["duration_sec"] for s in shots)
+    cuts, tracks = [], []
+    for i, s in enumerate(shots, 1):
+        title = esc(f"{s['shot_id']} · {s['duration_sec']:g}s")
+        style = f'flex:{s["duration_sec"]} 1 0'
+        cuts.append(f'<button class="{s["kind"]}" data-jump="{i}" style="{style}" title="{title}" '
+                    f'aria-label="{title}">{i:02}　{title}</button>')
+        tracks.append(f'<span class="{s["kind"]}" style="{style}"></span>')
+    ticks = "".join(f"<span>{duration*i/8:05.2f}</span>" for i in range(9))
+    return f"""<nav class="panel reel" aria-label="分镜时间轴">
+      <div class="eyebrow">TC / s</div><div class="ticks">{ticks}</div>
+      <div>V1</div><div class="cuts">{''.join(cuts)}</div>
+      <div>FX</div><div class="track">{''.join(tracks)}</div></nav>"""
+
+
+def monitor(plan, shot, base, studio):
+    w, h = gate.NATIVE_720P_SIZES[plan["aspect_ratio"]]
+    ref = shot.get("clean_base_image")
+    path = base / ref if ref else None
+    if path and (not studio or path.resolve().is_relative_to(base)) and path.is_file():
+        with Image.open(path) as image:
+            image.thumbnail((1280, 1280), Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            image.convert("RGB").save(buf, format="JPEG", quality=92)
+        src = base64.b64encode(buf.getvalue()).decode("ascii")
+        preview = f'<img alt="首尾参考原画" draggable="false" src="data:image/jpeg;base64,{src}">'
+    else:
+        typo = shot.get("typography", {})
+        label = "参考原画待就位" if ref else "排版样张" if typo else "等待素材入箱"
+        preview = f"""<div class="placeholder {'slate' if not typo else ''}" style="--ink:{typo.get('accent_hex','#F59E0B')}">
+        <small>{label}</small><strong>{esc(typo.get('headline',shot['shot_id']))}</strong>
+        <span>{esc(typo.get('subline',ref or shot.get('texture_class','')))}</span></div>"""
+    needs_watermark_hud = shot["kind"].startswith("flow_") or bool(ref) or "watermark_box_norm" in shot
+    overlay_attrs = 'aria-hidden="true"'
+    shapes = tools = ""
+    if needs_watermark_hud:
+        box = json.dumps(shot.get("watermark_box_norm", [.86, .88, .995, .995]))
+        overlay_attrs = f'data-box="{box}" aria-label="拖拽框选水印区域"'
+        shapes = '<path class="ring" fill-rule="evenodd"/><rect class="fade"/><rect class="box"/>'
+        tools = f"""
+       <div class="rail tools">{icon('frame')}<span>拖拽框选</span>
+       <span class="legend">羽化 12 px</span><span class="ring-count"></span></div>
+       <div class="rail coords"><code class="coordinates" title="watermark_box_norm"></code>
+       <button data-copy=".coordinates" title="复制坐标">{icon('copy')}</button>
+       <button data-reset title="重置水印框">{icon('reset')}</button>
+       <button data-save class="live">{icon('save')}保存</button></div>"""
+    return f"""<section class="monitor"><div class="rail">
+       <span class="eyebrow">MONITOR</span><span>{w} × {h}</span>
+       <button data-switch hidden>查看视频</button><button data-sheet hidden>接触表</button></div>
+       <div class="bezel"><div class="screen" style="--ratio:{w/h}">
+       {preview}
+       <svg class="overlay" viewBox="0 0 {w} {h}" {overlay_attrs}>
+         <path class="corners" d="M16 52V16H52 M{w-52} 16h36v36 M16 {h-52}v36h36 M{w-52} {h-16}h36v-36"/>
+         <path class="reticle" d="M{w//2-10} {h//2}h20m-10 -10v20"/>
+         {shapes}
+       </svg></div><video controls playsinline hidden></video></div>
+       {tools}</section>"""
+
+
+def card(plan, shot, i, base, studio):
+    sid, kind = esc(shot["shot_id"]), shot["kind"]
+    is_flow = kind.startswith("flow_")
+    if is_flow or shot.get("prompt_5block"):
+        blocks = gate.prompt_blocks(shot, plan["mode"])
+    else:
+        typo = shot.get("typography", {})
+        blocks = [("Shot Type", f"{kind} · Static 4K / Code Motion Card — do NOT send to video model"),
+                  ("Headline", typo.get("headline") or shot.get("clean_base_image", "")),
+                  ("Subline", typo.get("subline", "—")), ("Accent Hex", typo.get("accent_hex", "—")),
+                  ("Motion Pack", plan.get("motion_pack", "fast_ffmpeg"))]
+    prompt = "\n".join(f"{key}: {value}" for key, value in blocks)
+    panels = "".join(f'<div><dt>{n:02}　{esc(k)}</dt><dd>{esc(v)}</dd></div>'
+                     for n, (k, v) in enumerate(blocks, 1))
+    return f"""<article id="shot-{i}" class="panel {kind}" data-shot-card="{sid}">
+      <header><i></i><span class="number">{i:02}</span><h2>{sid}</h2>
+      <code class="push">inbox/{sid}.mp4</code></header>
+      <div class="split">{monitor(plan,shot,base,studio)}
+      <section class="inspector"><div class="spec"><span>{kind}</span>
+      <span>{shot['duration_sec']:g} s</span><span>×{shot.get('candidates_multiplier',1)}</span>
+      <span>{esc(shot.get('texture_class','general'))}</span>
+      <span>{esc(shot.get('native_download_res',shot.get('image_model','local')))}</span>
+      {'<span title="lock_same_first_last_frame">首尾同帧锁死</span>' if shot.get('lock_same_first_last_frame') else ''}
+      </div><button data-expand aria-expanded="false" aria-controls="blocks-{i}">展开 5 段指令</button>
+      <dl id="blocks-{i}">{panels}</dl><pre hidden class="prompt-code">{esc(prompt)}</pre>
+      <div class="qa" hidden><svg viewBox="0 0 500 52" preserveAspectRatio="none" aria-label="逐帧位移与截尾窗">
+        <rect height="52"/><polyline/></svg><div class="readings"></div><div class="purity"></div></div>
+      <footer><button data-copy-btn class="primary">{icon('copy')}复制 Prompt</button>
+      <button data-audit class="live" disabled>{icon('wave')}Gate 2 质检</button>
+      <label class="push"><input type="checkbox" data-done-check>{icon('tick')}已下载归档</label></footer>
+      </section></div></article>"""
+
+
+def pipeline(plan, plan_path, project_dir):
+    def ps(path):
+        return "'" + str(path).replace("'", "''") + "'"
+
+    cli = "python -B " + ps(Path(__file__).with_name("director_cli.py").resolve())
+    args = f"--plan {ps(plan_path)} --project-dir {ps(project_dir)}"
+    master = project_dir / "output" / f"master_{plan.get('target_resolution', '4k')}.mp4"
+    qa = project_dir / "qa"
+    steps = []
+    for shot in plan["shots"]:
+        if not shot["kind"].startswith("flow_"):
+            continue
+        sid = shot["shot_id"]
+        path = ps(project_dir / "inbox" / (sid + ".mp4"))
+        steps.append(f"{cli} qa-frames --video {path} --fps {plan['fps']} --window {shot['duration_sec']} "
+                     f"--check-loop-seam --contact-sheet {ps(qa / (sid + '_contact_sheet.jpg'))} "
+                     f"--report {ps(qa / (sid + '.frames.json'))}")
+        steps.append(f"{cli} qa-audio --media {path} --report {ps(qa / (sid + '.audio.json'))}")
+    steps.append(f"{cli} build-timeline {args} --preview --render {ps(project_dir / 'output/preview.mp4')}")
+    steps.append(f"{cli} export-draft --plan {ps(plan_path)} "
+                 f"--clips {ps(project_dir / 'work/clips.json')} --out {ps(project_dir / 'jianying_draft')}")
+    body = "\n  if ($LASTEXITCODE -ne 0) { return }\n  ".join(steps)
+    return (f"& {{\n  {body}\n}}\n"
+            f"# {cli} build-timeline {args} --render {ps(master)}\n"
+            f"# {cli} serve {args}")
+
+
+def board_page(plan, quote, plan_path, project_dir, token=""):
+    errors = gate.validate_project_plan(plan)
+    if errors:
+        raise ValueError("\n".join(errors))
+    shots = plan["shots"]
+    target_res = plan.get("target_resolution", "4k")
+    res_label = {"4k": "4K", "1080p": "1080p", "720p": "720p"}.get(target_res, target_res.upper())
+    title = esc(plan.get("title") or plan["project_id"])
+    duration = sum(s["duration_sec"] for s in shots)
+    approved, high = quote["can_proceed"], quote["requires_double_confirm"]
+    status = "已审批 · 可开拍" if approved else "高额消耗 · 需二次确认" if high else "待用户确认报价"
+    cards = "".join(card(plan, s, i, plan_path.parent, bool(token)) for i, s in enumerate(shots, 1))
+    commands = "" if token else pipeline(plan, plan_path, project_dir)
+    page = f"""<!doctype html>
+<html lang="zh-CN" data-theme="dark"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="flow-token" content="{esc(token)}"><link rel="icon" href="data:,">
+<title>{title} · Flow Video Director</title><style>{CSS}</style></head>
+<body data-project="{plan['project_id']}" data-high="{int(high)}">
+<div class="top"><div class="bar">
+<div class="brand">{icon('slate')}</div>
+<div class="identity"><h1>{title}</h1><div>{plan['project_id']}　/　{esc(plan['provider'])}</div></div>
+<div class="lamp push">720p 原生</div><span class="stamp {'ok' if approved else ''}">{status}</span>
+<div id="progress">复制 0/{len(shots)}　归档 0/{len(shots)}</div>
+<div class="group"><button id="view" title="审片双栏" aria-pressed="true">{icon('view')}</button>
+<button id="grid" title="紧凑网格" aria-pressed="false">{icon('grid')}</button></div>
+<button id="theme-toggle" title="切换明暗主题">{icon('theme')}</button></div></div>
+<main><header class="section"><h2>分镜时间轴</h2><span class="eyebrow">SEQUENCE 01</span>
+<span class="push">{len(shots):02} 镜　/　{duration:.2f} s　/　{plan['fps']} fps　/　{plan['aspect_ratio']}　/　{esc(target_res)}</span></header>
+{timeline(shots)}{ledger(plan,quote)}
+<header class="section"><h2>分镜审片</h2><span class="eyebrow">SHOT LIST</span>
+<span class="push" id="inbox"></span></header><div id="shots">{cards}</div></main>
+<aside><div class="dock"><span class="eyebrow">MASTER <b>/</b> 交付</span>
+<div class="offline"><button data-copy="#commands">{icon('copy')}复制 CLI 流水线</button>
+<button data-open>查看命令</button></div>
+<div class="live"><button data-action="approve" class="primary" {'disabled' if approved else ''}>{icon('tick')}批准 Gate 0 报价</button>
+<button data-action="preview">{icon('play')}2s 极速预览</button>
+<button data-action="assemble">{icon('export')}{esc(res_label)} NVENC 正式合片</button>
+<button data-action="export-draft">{icon('save')}导出剪映草稿</button></div></div></aside>
+<dialog id="modal" aria-labelledby="modal-title"><div class="modal-bar">
+<strong id="modal-title"></strong><button data-close aria-label="关闭">{icon('close')}</button></div>
+<img hidden alt="12 帧接触表"><video hidden controls></video>
+<pre id="commands">{esc(commands)}</pre></dialog>
+<div id="toast" role="status" hidden></div>
+<script>{JS}</script></body></html>"""
+    return re.sub(r"(https?):(?=//)", r"\1&#58;", page, flags=re.I)
+
+
+CSS = """
+:root {
+ color-scheme:dark; --bg:#09090B; --panel:#111215; --slot:#060709; --glass:rgba(20,22,27,.86);
+ --line:rgba(255,255,255,.08); --edge:inset 0 1px 0 rgba(255,255,255,.06);
+ --text:#F4F4F5; --sub:#A1A1AA; --muted:#8E8E98; --amber:#F59E0B; --cyan:#38BDF8; --good:#10B981;
+ --ink:#111215; --red:#ff776f; --mono:Consolas,"Cascadia Mono",monospace; --ease:140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+:root[data-theme="light"] {
+ color-scheme:light; --bg:#F5F4EF; --panel:#FFFFFF; --slot:#ECEAE3; --glass:rgba(255,255,255,.9);
+ --line:#D6D3C9; --edge:inset 0 1px 0 white; --text:#141413; --sub:#44403C; --muted:#615d55;
+ --amber:#B45309; --cyan:#0369A1; --good:#047857; --ink:white; --red:#b42318;
+}
+*{box-sizing:border-box;font-variant-numeric:tabular-nums}
+body{margin:0;height:100dvh;display:flex;flex-direction:column;background:var(--bg);color:var(--text);
+ font:14px/1.5 "Segoe UI","Microsoft YaHei",sans-serif}
+h1,h2,dl,dd,pre{margin:0}
+h1,h2{font-size:17px;font-weight:650;letter-spacing:.02em}
+h1{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+code,pre,.eyebrow,.rail,.number,.identity div,.section span,.reel,.spec,.readings,#progress{font-family:var(--mono)}
+button,summary,label,input{cursor:pointer;transition:color var(--ease),background-color var(--ease),border-color var(--ease),transform var(--ease)}
+button,label{display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap}
+button{color:var(--text);background:var(--panel);border:1px solid var(--line);box-shadow:var(--edge);border-radius:5px;
+ font:inherit;font-size:13px;font-weight:600;padding:7px 11px}
+button:hover:enabled,button[aria-pressed=true]{background-color:var(--slot);border-color:var(--amber);color:var(--amber)}
+button:active:enabled,label:active,summary:active{transform:translateY(1px)}
+button:disabled{opacity:.48;cursor:default}
+:focus-visible{outline:2px solid var(--cyan);outline-offset:3px}
+.icon{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.primary{background:var(--amber);color:var(--ink);border-color:transparent}
+[hidden],body:not(.studio) .live,.studio .offline{display:none!important}
+.top{position:sticky;top:0;z-index:4;background:var(--glass);backdrop-filter:blur(16px);border-bottom:1px solid var(--line)}
+.bar,.dock{width:min(94%,1480px);margin:auto}
+main{flex:1;min-height:0;overflow:auto;scrollbar-color:var(--muted) var(--bg);
+ padding:0 max(3%,calc((100% - 1480px)/2)) 16px}
+.bar,.group,.section,article header,.rail,footer,.dock,.dock div{display:flex;align-items:center;gap:12px}
+.bar{min-height:74px;padding:10px 0}
+.brand{padding:6px 9px 4px;border:1px solid var(--line);background:var(--slot);border-radius:6px;color:var(--amber)}
+.brand svg{width:28px;height:28px}
+.identity{min-width:0;flex:0 1 auto}
+.identity div{color:var(--sub);font-size:12px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.push{margin-left:auto}
+.lamp,.stamp,#progress{font-size:12px;white-space:nowrap}
+.lamp{color:var(--good);font-weight:650}
+.lamp:before,i{display:inline-block;content:"";height:7px;width:7px;border-radius:50%;background:currentColor;margin-right:7px}
+.lamp:before{box-shadow:0 0 9px color-mix(in srgb,var(--good) 60%,transparent)}
+.stamp{color:var(--amber);padding:3px 7px;border:1px solid currentColor;transform:rotate(-2deg);font-weight:650}
+.ok,.is-done .number,.is-copied{color:var(--good)}
+.group{gap:2px}
+.group button,#theme-toggle{padding:9px}
+.section{margin:24px 0 12px}
+.section span,#progress,code{font-size:12px;color:var(--sub)}
+.eyebrow,.section .eyebrow{font-size:11px;letter-spacing:.12em;font-weight:bold;color:var(--amber)}
+.panel,.dock{background:var(--panel);border:1px solid var(--line);border-radius:9px;box-shadow:var(--edge);min-width:0}
+.reel{display:grid;grid-template-columns:50px minmax(0,1fr);align-items:center;gap:5px 10px;
+ color:var(--sub);font-size:11px;padding:13px 18px;margin-bottom:14px}
+.ticks,.cuts,.track{display:flex;justify-content:space-between;min-width:0}
+.ticks{padding-bottom:9px;background:repeating-linear-gradient(90deg,var(--muted) 0 1px,transparent 1px 1.5625%) left bottom/100% 5px no-repeat}
+.flow_loop_wallpaper,.flow_macro_video{--kind:var(--cyan)}
+.static_4k_brand{--kind:var(--amber)}
+.code_motion_card{--kind:var(--good)}
+.cuts button{display:block;text-align:left;overflow:hidden;text-overflow:ellipsis;min-width:0;padding:7px 0;text-indent:10px;
+ font:600 12px var(--mono);border:0;border-radius:3px;box-shadow:inset 0 2px var(--kind),inset -2px 0 var(--panel);
+ background-color:color-mix(in srgb,var(--kind) 14%,var(--slot));color:var(--kind)}
+.cuts button:hover:enabled{background:var(--kind);color:var(--ink)}
+.track span{height:7px;background:var(--kind);opacity:.5;box-shadow:inset -2px 0 var(--panel)}
+.track span:not(.code_motion_card){background:repeating-linear-gradient(120deg,var(--kind) 0 3px,transparent 3px 6px)}
+summary{padding:13px 18px;display:flex;align-items:center;gap:15px;font-weight:600}
+summary::-webkit-details-marker{display:none}
+summary:after{content:"";border:solid currentColor;border-width:0 1.5px 1.5px 0;width:6px;height:6px;transform:rotate(-45deg)}
+details[open]>summary:after{transform:rotate(45deg)}
+summary:hover,label:hover{color:var(--amber)}
+summary strong{color:var(--amber);font-size:18px}
+summary .push,.source summary{font-size:12px;color:var(--sub)}
+.scroll{overflow:auto}
+table{border-collapse:collapse;width:100%;text-align:right;font:13px var(--mono)}
+td,th{padding:7px 18px;border-block:1px solid var(--line)}
+tr>:nth-child(-n+2){text-align:left;overflow-wrap:anywhere}
+thead,.source pre,dialog pre{background:var(--slot);color:var(--sub)}
+thead{font-size:12px}
+tbody tr:hover{background:var(--slot)}
+i{color:var(--kind)}
+.meter,.purity{height:4px;background:var(--line)}
+.meter{display:inline-block;width:25%;margin-right:8px;vertical-align:middle}
+.meter b{display:block;height:100%;background:var(--kind)}
+.source summary{padding-block:7px}
+.source button{margin:0 18px 8px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:16px}
+#shots{display:grid;gap:20px}
+[data-expand]{display:none}
+.grid [data-expand]{display:flex;justify-content:flex-start;color:var(--cyan);background:var(--slot)}
+.grid [data-expand][aria-expanded=false]+dl{display:none}
+.grid [data-expand][aria-expanded=true]+dl{margin-top:6px}
+article{scroll-margin:12px;overflow:hidden}
+article.selected{outline:1px solid var(--amber);outline-offset:2px}
+article header{padding:12px 18px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+article header i{margin:0}
+.number{color:var(--kind);font-size:17px}
+.split{display:grid;grid-template-columns:42% 58%}
+.monitor,.inspector{min-width:0;padding:16px 19px}
+.monitor{border-right:1px solid var(--line);display:flex;flex-direction:column;gap:10px}
+.rail{font-size:12px;color:var(--sub);gap:9px;min-height:27px;flex-wrap:wrap}
+.rail button{font-size:12px;padding:5px 7px}
+.rail [data-switch],.ring-count,.coords code+button{margin-left:auto}
+.legend{color:var(--amber)}
+.ring-count{color:var(--cyan)}
+.invalid .ring-count,.bad{color:var(--red)}
+.coords code{overflow-wrap:anywhere}
+.bezel{display:grid;place-items:center;flex:1;min-height:235px;background:var(--slot);
+ padding:10px;border:1px solid var(--line);border-radius:6px;box-shadow:inset 0 2px 10px #0003}
+.screen{position:relative;container-type:inline-size;width:min(100%,calc(400px * var(--ratio)));aspect-ratio:var(--ratio);overflow:hidden;
+ background:radial-gradient(ellipse at 50% 25%,#24252a,#090a0b 80%);color:#fafafa}
+.screen img,.overlay,.placeholder{position:absolute;inset:0;width:100%;height:100%;user-select:none}
+.bezel video{width:100%;max-height:400px}
+.placeholder{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;text-align:center;
+ overflow-wrap:anywhere;padding:10%;background:linear-gradient(115deg,transparent 20%,#ffffff08 49%,transparent 50%)}
+.placeholder small,.placeholder span{font-size:11px;color:#c7c7cb}
+.placeholder small{border-bottom:2px solid var(--ink);padding-bottom:7px;letter-spacing:.16em}
+.placeholder strong{font-size:clamp(12px,8cqw,24px);letter-spacing:.04em;text-wrap:balance}
+.slate strong{font:600 clamp(11px,6.8cqw,22px) var(--mono);letter-spacing:0;max-width:100%;
+ white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.overlay:not([data-box]){pointer-events:none}
+.overlay[data-box]{touch-action:none;cursor:crosshair}
+.overlay{stroke:#ffffff88;stroke-width:2;fill:none}
+.ring{fill:#38BDF85C;stroke:none}
+.box{stroke:#F59E0B;stroke-width:4;fill:#F59E0B22}
+.fade{stroke:#fff;stroke-dasharray:9 6}
+.invalid .box{stroke:#ff5544;fill:#ff554433}
+.inspector{display:flex;flex-direction:column}
+.spec{display:flex;flex-wrap:wrap;gap:6px 0;margin:0 -10px 12px;font-size:12px;color:var(--sub)}
+.spec span{padding:0 10px;border-left:1px solid var(--line)}
+.spec span:first-child{color:var(--kind);border:0}
+dl{background:var(--slot);padding:0 13px;border-radius:5px;flex:1}
+dl div{padding:10px 0}
+dl div+div{border-top:1px solid var(--line)}
+dt{color:var(--cyan);font:600 11px var(--mono);text-transform:uppercase;letter-spacing:.08em;margin-bottom:4px}
+dd{overflow-wrap:anywhere;white-space:pre-wrap}
+footer{margin-top:14px;flex-wrap:wrap;gap:9px}
+label{position:relative;font-size:13px;color:var(--sub)}
+input{appearance:none;margin:0;width:18px;height:18px;background:var(--slot);border:1px solid var(--muted);border-radius:4px}
+label .icon{position:absolute;left:0;pointer-events:none;visibility:hidden}
+input:checked{background:var(--good);border-color:var(--good)}
+input:checked+.icon{visibility:visible;color:var(--ink)}
+.qa{margin-top:10px;font-size:12px;color:var(--sub)}
+.qa svg{width:100%;height:52px;display:block;background:var(--slot)}
+.qa rect{fill:var(--good);opacity:.14}
+.qa polyline{fill:none;stroke:var(--cyan);stroke-width:1.6}
+.readings{margin:6px 0;overflow-wrap:anywhere}
+.purity{background:linear-gradient(90deg,var(--good) var(--score),var(--line) var(--score))}
+aside{position:relative;z-index:4;padding:8px 0 14px;flex:none}
+.dock{width:fit-content;max-width:98%;padding:10px 14px;background:var(--glass);backdrop-filter:blur(16px);
+ box-shadow:var(--edge),0 10px 24px #0003;pointer-events:auto}
+.dock b{color:var(--muted)}
+#toast{position:fixed;bottom:92px;left:50%;transform:translateX(-50%);max-width:90%;overflow-wrap:anywhere;z-index:6;
+ border:1px solid var(--amber);background:var(--panel);padding:10px 16px;border-radius:6px;white-space:pre-wrap}
+dialog{width:min(95vw,1800px);max-height:95vh;border:1px solid var(--line);padding:12px;background:var(--panel);border-radius:8px}
+dialog::backdrop{background:#000c}
+dialog img,dialog video{width:100%;display:block;margin-top:10px}
+dialog video{max-height:80vh}
+.modal-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;color:var(--text)}
+#modal-title{overflow-wrap:anywhere}
+@media(min-width:761px){
+ .grid #shots{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .grid .split{display:block}
+ .grid .screen{width:min(100%,calc(245px * var(--ratio)))}
+ .grid .monitor{padding-bottom:0;border:0}
+ .grid article header{flex-wrap:wrap;gap:6px}
+ .grid .bezel{min-height:0}
+ .grid .bezel video{max-height:245px}
+}
+@media(max-width:990px){
+ .bar{width:96%}
+ main{padding-inline:2%}
+ .cuts button{font-size:11px;text-indent:6px}
+ .bar,.dock,.dock div{gap:7px}
+ .bar{flex-wrap:wrap}
+ .identity{max-width:calc(100% - 70px);flex:1 1 60%}
+ .lamp{margin-left:0}
+ .group{margin-left:auto}
+ .monitor,.inspector{padding:12px}
+ td,th{padding:6px 10px}
+ .grid .split{display:block}
+ .grid .monitor{border:0}
+ .grid .screen{width:min(100%,calc(220px * var(--ratio)))}
+ .dock .eyebrow{display:none}
+ .dock button{font-size:12px;padding:8px}
+}
+@media(max-width:760px){
+ .split{display:block}
+ .rail,summary,.section,.dock div,article header{flex-wrap:wrap}
+ .monitor{border:0}
+ .section,summary{gap:7px}
+ .dock div{justify-content:center}
+ .ticks span:nth-child(even){display:none}
+ .bar{min-height:0}
+ .brand,.lamp,.identity div{display:none}
+ .identity{flex-basis:100%;max-width:100%}
+ .stamp{font-size:10px}
+ .bar button{padding:4px}
+ .dock button{font-size:11px}
+ #toast{bottom:128px}
+}
+"""
+
+JS = r"""
+(() => {
+"use strict";
+const $ = (selector, el=document) => el.querySelector(selector);
+const all = (selector, el=document) => [...el.querySelectorAll(selector)];
+const body = document.body, root = document.documentElement;
+const online = window.location.protocol.indexOf("http") === 0;
+const token = $('meta[name="flow-token"]').content;
+const cards = all('[data-shot-card]'), modal = $('#modal');
+const key = 'flow-director:' + body.dataset.project + ':';
+function store(k,v) {
+  try { localStorage.setItem(key+k, JSON.stringify(v)); } catch { /* file storage may be disabled */ }
+}
+function read(k, fallback) {
+  try { return JSON.parse(localStorage.getItem(key+k)) ?? fallback; } catch { return fallback; }
+}
+window.__setTheme = t => {
+  root.dataset.theme = t === 'light' ? 'light' : 'dark';
+  store('theme', root.dataset.theme);
+};
+window.__setTheme(new URLSearchParams(location.search).get('theme') || read('theme','dark'));
+$('#theme-toggle').onclick = () => window.__setTheme(root.dataset.theme === 'light' ? 'dark':'light');
+function layout(grid) {
+  body.classList.toggle('grid',grid);
+  $('#grid').setAttribute('aria-pressed',grid);
+  $('#view').setAttribute('aria-pressed',!grid);
+  store('grid',grid);
+}
+layout(read('grid',false));
+$('#grid').onclick = () => layout(true);
+$('#view').onclick = () => layout(false);
+all('[data-jump]').forEach(b => b.onclick = () => {
+  const chosen = $('#shot-'+b.dataset.jump);
+  cards.forEach(c=>c.classList.toggle('selected', c===chosen));
+  chosen.scrollIntoView({behavior:'smooth',block:'start'});
+});
+let timer;
+function flash(text, delay=4500) {
+  clearTimeout(timer);
+  const toast = $('#toast');
+  toast.textContent = text;
+  toast.hidden = false;
+  if (delay) timer = setTimeout(()=>toast.hidden=true, delay);
+}
+let inboxCount=0;
+function progress() {
+  $('#progress').textContent = '已复制 '+all('.is-copied').length+'/'+cards.length+
+    (online && token?'　入箱 '+inboxCount:'　归档 '+all('[data-done-check]:checked').length)+'/'+cards.length;
+  if(online && token) $('#inbox').textContent='已下载归档 '+all('[data-done-check]:checked').length+' / '+cards.length;
+}
+async function copy(source) {
+  let ok = false;
+  try { await navigator.clipboard.writeText(source.textContent); ok=true; }
+  catch {
+    const box = document.createElement('textarea');
+    box.value=source.textContent;
+    box.style.cssText='position:fixed;inset:auto 5% 100px;width:90%;height:100px;z-index:10;background:var(--slot);color:var(--text);border:1px solid var(--amber)';
+    body.append(box);
+    box.select();
+    box.onblur = () => box.remove();
+    try { ok = document.execCommand('copy'); } catch { ok=false; }
+    if (ok) box.remove();
+  }
+  flash(ok?'已复制到剪贴板':'已选中，请按 Ctrl+C');
+  return ok;
+}
+all('[data-copy]').forEach(b => b.onclick = ()=>copy($(b.dataset.copy, b.closest('article') || document)));
+function show(target,title) {
+  $('#modal-title').textContent=title;
+  for (const el of all('img,video,pre',modal)) el.hidden = !el.matches(target);
+  modal.showModal();
+}
+$('[data-close]').onclick=()=>modal.close();
+$('[data-open]').onclick=()=>show('pre','PowerShell 离线制片流水线');
+modal.onclose=()=>$('video',modal).pause();
+
+function patchEditor(card,sid) {
+  const svg=$('.overlay[data-box]',card);
+  if (!svg) return;
+  const {width:w,height:h}=svg.viewBox.baseVal;
+  const initial=JSON.parse(svg.dataset.box);
+  const k='box:'+sid;
+  const rect=(sel,r)=>{
+    const el=$(sel,svg);
+    [r[0],r[1],r[2]-r[0],r[3]-r[1]].forEach((v,i)=>el.setAttribute(['x','y','width','height'][i],v));
+  };
+  const path=r=>'M'+r[0]+' '+r[1]+' H'+r[2]+' V'+r[3]+' H'+r[0]+' Z';
+  const area=r=>(r[2]-r[0])*(r[3]-r[1]);
+  function draw(box) {
+    const [l,t,r,b]=box;
+    const expand=d=>[Math.max(0,Math.floor(l*w)-d),Math.max(0,Math.floor(t*h)-d),
+      Math.min(w,Math.ceil(r*w)+d),Math.min(h,Math.ceil(b*h)+d)];
+    const core=expand(0), fade=expand(12), ring=expand(22);
+    rect('.box',core);
+    rect('.fade',fade);
+    $('.ring',svg).setAttribute('d',path(ring)+path(fade));
+    const pixels=area(ring)-area(fade);
+    $('.ring-count',card).textContent=pixels?'环带 10 px · '+pixels+' px²':'无干净环带 · 0 px²';
+    card.classList.toggle('invalid',!pixels);
+    $('[data-save]',card).disabled=!pixels;
+    $('.coordinates',card).textContent=JSON.stringify(box);
+  }
+  let committed=read(k,initial), start=null, draft=null;
+  draw(committed);
+  function point(e) {
+    const bounds=svg.getBoundingClientRect();
+    return [(e.clientX-bounds.left)/bounds.width,(e.clientY-bounds.top)/bounds.height]
+      .map(n=>+Math.min(1,Math.max(0,n)).toFixed(6));
+  }
+  svg.onpointerdown=e=>{
+    if(!e.isPrimary || e.button!==0) return;
+    svg.setPointerCapture(e.pointerId);
+    start=point(e);
+  };
+  svg.onpointermove=e=>{
+    if(!start || !e.isPrimary) return;
+    const [x,y]=point(e), [a,b]=start;
+    if(x===a || y===b) return;
+    draft=[Math.min(x,a),Math.min(y,b),Math.max(x,a),Math.max(y,b)];
+    draw(draft);
+  };
+  svg.onpointerup=e=>{
+    if(!start || !e.isPrimary) return;
+    svg.onpointermove(e);
+    if(draft) { committed=draft; store(k,committed); }
+    start=draft=null;
+  };
+  svg.onpointercancel=()=>{ start=draft=null; draw(committed); };
+  $('[data-reset]',card).onclick=()=>{committed=initial; draw(initial); store(k,initial);};
+  $('[data-save]',card).onclick=()=>run('watermark',{shot_id:sid,watermark_box_norm:committed},()=>{
+    flash(sid+' 水印框已保存');
+  });
+}
+
+async function api(route,data,media=false) {
+  const options={headers:{'X-Flow-Token':token}};
+  if(data) {
+    options.method='POST';
+    options.headers['Content-Type']='application/json';
+    options.body=JSON.stringify(data);
+  }
+  const res=await fetch('/api/'+route,options);
+  if(!res.ok) throw new Error((await res.json()).error || '请求失败');
+  return media ? res.blob() : res.json();
+}
+let busy=false;
+async function run(action,data,onSuccess) {
+  if(busy) return flash('当前任务仍在运行');
+  busy=true;
+  flash('正在处理 · '+action,0);
+  try { await onSuccess(await api(action,data)); }
+  catch(e){flash(e.message,8500);}
+  finally {busy=false;}
+}
+async function loadMedia(target,kind,sid) {
+  const blob=await api(kind+(sid?'?shot_id='+encodeURIComponent(sid):''),null,true);
+  if(target.src) URL.revokeObjectURL(target.src);
+  target.src=URL.createObjectURL(blob);
+}
+function readings(card,report) {
+  const panel=$('.qa',card), f=report.frames, a=report.audio, d=f.frame_displacements || [];
+  const jitter=f.jitter_frame_indices?.length || 0, collapse=f.collapse_frame_indices?.length || 0;
+  const seam=Number.isFinite(f.seam_mse) ? f.seam_mse.toFixed(2)+' · '+(f.loop_seamless?'可循环':'接缝超限') : '未测';
+  const count=d.length+1, max=d.reduce((m,n)=>Math.max(m,n),0);
+  $('polyline',panel).setAttribute('points','0,50 '+d.map((v,i)=>
+    (500*(i+1)/Math.max(1,d.length))+','+(50-48*v/Math.max(1,max))).join(' '));
+  $('rect',panel).setAttribute('x',500*f.best_start_frame/count);
+  $('rect',panel).setAttribute('width',500*(f.best_end_frame+1-f.best_start_frame)/count);
+  const score=Number.isFinite(a.tonal_contamination_score)?Math.round(100*(1-a.tonal_contamination_score)):null;
+  $('.readings',panel).textContent='位移峰值 '+max.toFixed(2)+' · 跳帧 '+jitter+
+    ' · 崩坏 '+collapse+' · 截尾窗 '+f.trim_start_sec.toFixed(2)+'–'+f.trim_end_sec.toFixed(2)+
+    ' s · seam_mse '+seam+' · ASMR 纯净度 '+(a.has_audio===false?'无音轨':
+      (score===null?'未测 ':score+'% ')+(a.mute_original?'静音':'保留'));
+  $('.readings',panel).classList.toggle('bad',a.mute_original || !!collapse);
+  $('.purity',panel).style.setProperty('--score',(score??0)+'%');
+  panel.hidden=false;
+  $('[data-sheet]',card).hidden=false;
+}
+
+cards.forEach(card=>{
+  const sid=card.dataset.shotCard, check=$('[data-done-check]',card), btn=$('[data-copy-btn]',card);
+  const expand=$('[data-expand]',card);
+  expand.onclick=()=>{
+    const open=expand.getAttribute('aria-expanded')!=='true';
+    expand.setAttribute('aria-expanded',open);
+    expand.textContent=open?'收起指令':'展开 5 段指令';
+  };
+  check.checked=read('done:'+sid,false);
+  card.classList.toggle('is-done',check.checked);
+  check.onchange=()=>{
+    card.classList.toggle('is-done',check.checked);
+    store('done:'+sid,check.checked); progress();
+  };
+  function copied(){
+    btn.classList.add('is-copied');
+    btn.classList.remove('primary');
+    btn.textContent='已复制 Prompt';
+    progress();
+  }
+  if(read('copied:'+sid,false)) copied();
+  btn.onclick=async()=>{
+    const ok=await copy($('.prompt-code',card));
+    if (ok) { copied(); store('copied:'+sid,true); }
+  };
+  patchEditor(card,sid);
+  const video=$('video',card), screen=$('.screen',card), toggle=$('[data-switch]',card);
+  toggle.onclick=async()=>{
+    try {
+      if(!video.src) await loadMedia(video,'media',sid);
+      if(!video.hidden) video.pause();
+      video.hidden=!video.hidden;
+      screen.hidden=!video.hidden;
+      toggle.textContent=video.hidden?'查看视频':'参考原画';
+    } catch(e){ flash(e.message); }
+  };
+  $('[data-sheet]',card).onclick=async()=>{
+    try { await loadMedia($('img',modal),'sheet',sid); show('img',sid+' · 12 帧质检接触表'); }
+    catch(e) { flash(e.message); }
+  };
+  $('[data-audit]',card).onclick=()=>run('qa',{shot_id:sid},result=>{
+    readings(card,result); flash(sid+' 质检完成');
+  });
+});
+progress();
+if(!online || !token) return;
+body.classList.add('studio');
+async function refresh(){
+  try {
+    const state=await api('state');
+    let count=0;
+    for(const card of cards) {
+      const status=state.shots.find(s=>s.shot_id===card.dataset.shotCard);
+      if(!status) continue;
+      if(status.inbox) count++;
+      const mediaKey=status.media_key || '';
+      if(card.dataset.mediaKey!==mediaKey) {
+        const video=$('video',card);
+        if(video.src) {
+          video.pause();
+          URL.revokeObjectURL(video.src);
+          video.removeAttribute('src');
+          video.load();
+        }
+        video.hidden=true;
+        $('.screen',card).hidden=false;
+        $('[data-switch]',card).textContent='查看视频';
+        card.dataset.mediaKey=mediaKey;
+      }
+      $('[data-switch]',card).hidden=!status.inbox;
+      $('[data-audit]',card).disabled=!status.inbox;
+      if(status.qa) readings(card,status.qa);
+      else {
+        $('.qa',card).hidden=true;
+        $('[data-sheet]',card).hidden=true;
+      }
+    }
+    inboxCount=count;
+    progress();
+  } catch(e){flash(e.message);}
+}
+refresh();
+window.addEventListener('focus',refresh);
+all('[data-action]').forEach(b=>b.onclick=()=>{
+  const action=b.dataset.action, data={};
+  if(action==='approve'){
+    if(!confirm('确认批准本页 Gate 0 报价并回写工程单？')) return;
+    if(body.dataset.high==='1'){
+      if(!confirm('本次超过单次积分阈值。请再次确认高额报价。')) return;
+      data.double_confirmed=true;
+    }
+  }
+  run(action,data,async result=>{
+    if(action==='approve') return location.reload();
+    flash('已交付 · '+result.path,8500);
+    if(action==='preview'){
+      await loadMedia($('video',modal),'preview');
+      show('video','2s 极速预览成片');
+    }
+  });
+});
+})();
+"""

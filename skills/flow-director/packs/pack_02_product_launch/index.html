@@ -9,6 +9,7 @@
 </head>
 <body data-aspect="16:9" data-render="0">
   <main class="studio-shell">
+    <div class="viewfinder">
     <div id="stage" class="stage" aria-label="Product Launch Motion Stage">
       <!-- Atmospheric Dark Canvas -->
       <div class="canvas-bg"></div>
@@ -141,7 +142,7 @@
       </section>
 
       <!-- SCENE 4: GITHUB LAUNCH OUTRO -->
-      <section class="scene scene-outro" id="scene-outro" aria-label="GitHub Launch Outro">
+      <section class="scene scene-outro" id="scene-outro" aria-label="GitHub Outro">
         <div class="github-card" id="github-card">
           <div class="gh-header">
             <div class="gh-icon-box" aria-hidden="true">
@@ -180,27 +181,73 @@
       </div>
     </div>
 
-    <!-- Interactive Studio Preview Dock (Hidden when render=1) -->
-    <aside class="preview-dock" id="preview-dock" aria-label="Timeline Preview Controls">
-      <div class="dock-row">
-        <button type="button" id="btn-play" class="dock-btn dock-btn-primary">▶ 预览</button>
-        <input type="range" id="frame-slider" min="0" max="600" value="0" step="1" aria-label="Frame Scrubber">
-        <code id="dock-readout" class="dock-readout">F 000/600 · 0.00s · hero_frame</code>
-      </div>
-      <div class="dock-row dock-row-secondary">
-        <div class="dock-group">
-          <button type="button" class="dock-pill" data-scene-frame="75">1. Glass UI</button>
-          <button type="button" class="dock-pill" data-scene-frame="240">2. Badges</button>
-          <button type="button" class="dock-pill" data-scene-frame="395">3. Steps</button>
-          <button type="button" class="dock-pill" data-scene-frame="535">4. GitHub Outro</button>
+    </div>
+
+    <aside class="preview-dock" id="preview-dock" aria-label="逐帧预览">
+      <div class="dock-row transport">
+        <div class="deck">
+          <button id="step-back" title="上一帧 (←)" aria-label="上一帧">
+            <svg viewBox="0 0 24 24"><path d="M6 5v14M18 5 9 12l9 7z"/></svg>
+          </button>
+          <button id="btn-play" title="播放或暂停 (Space)" aria-pressed="false" aria-label="播放或暂停">
+            <svg viewBox="0 0 24 24"><path class="play" d="m6 4 14 8-14 8z"/><path class="pause" d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>
+          </button>
+          <button id="step-next" title="下一帧 (→)" aria-label="下一帧">
+            <svg viewBox="0 0 24 24"><path d="M18 5v14M6 5l9 7-9 7z"/></svg>
+          </button>
         </div>
-        <div class="dock-group">
-          <button type="button" class="dock-pill" data-aspect-btn="16:9">16:9</button>
-          <button type="button" class="dock-pill" data-aspect-btn="9:16">9:16</button>
-          <button type="button" class="dock-pill" data-aspect-btn="1:1">1:1</button>
-          <button type="button" class="dock-pill" id="btn-render">纯净渲染态</button>
+        <div class="scrub">
+          <div id="scenes" aria-label="场景切点"></div>
+          <input type="range" id="frame-slider" min="0" value="0" step="1" aria-label="逐帧定位">
         </div>
+        <div class="counter"><strong id="dock-tc"></strong><code id="dock-readout"></code></div>
       </div>
+      <div class="dock-row tools">
+        <span class="slate">02 / PRODUCT LAUNCH</span>
+        <div class="deck aspects">
+          <button data-aspect-btn="16:9">16:9</button>
+          <button data-aspect-btn="9:16">9:16</button>
+          <button data-aspect-btn="1:1">1:1</button>
+        </div>
+
+        <button id="btn-render" title="按 Esc 返回精修台">
+          <svg viewBox="0 0 24 24"><path d="M3 9V4h6m6 0h6v5m0 6v5h-6m-6 0H3v-5"/></svg>
+          纯净预览 <kbd>Esc</kbd>
+        </button>
+        <button id="btn-edit" aria-controls="typography" aria-expanded="false">
+          <svg viewBox="0 0 24 24"><path d="M3 7h5m4 0h9M3 17h9m4 0h5"/><circle cx="10" cy="7" r="2"/><circle cx="14" cy="17" r="2"/></svg>
+          文案与色板
+          <svg class="caret" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></svg>
+        </button>
+      </div>
+      <section id="typography" inert aria-label="文案与色板精修">
+        <div>
+          <div class="fields">
+            <label>主标题<input data-key="headline" type="text"></label>
+            <label>副标题<input data-key="subline" type="text"></label>
+          </div>
+          <div class="fields">
+            <label>角标<input data-key="badge" type="text"></label>
+            <label>项目名<input data-key="repoSlug" type="text"></label>
+            <label>版本<input data-key="version" type="text"></label>
+            <label>安装命令<input data-key="installCmd" type="text"></label>
+          </div>
+          <details class="feature-editor">
+            <summary>卖点矩阵卡片 (4)</summary>
+            <div id="feature-fields"></div>
+          </details>
+          <div class="palette">
+            <div class="ink" data-color="accentHex">主色</div>
+            <div class="ink" data-color="secondaryHex">辅助色</div>
+            <button id="btn-reset" type="button" title="恢复默认文案、卖点与色板">Reset</button>
+            <button id="btn-copy">
+              <svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M4 16V5a2 2 0 0 1 2-2h10"/></svg>
+              <span aria-live="polite">复制 Typography JSON</span>
+            </button>
+          </div>
+          <textarea aria-label="手动复制 Typography JSON" id="copy-source" readonly hidden></textarea>
+        </div>
+      </section>
     </aside>
   </main>
 

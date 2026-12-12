@@ -16,6 +16,7 @@ from . import audio_sync, clean_patch, colab_burst, fast_assembler, frame_qa, qu
 ALLOWED_ACTIONS = frozenset({
     "validate", "quote", "board", "export-draft", "qa-cutout",
     "qa-frames", "clean-patch", "audio-plan", "colab-pack", "assemble",
+    "qa-audio", "close-loop", "build-timeline", "upscale", "serve", "render-pack", "bunko",
 })
 
 
@@ -34,20 +35,66 @@ def parser():
             p.add_argument("--out", required=name != "validate")
         if name == "export-draft":
             p.add_argument("--clips", required=True, help="JSON array with shot_id and path")
-    p = commands.add_parser("qa-cutout", help="检测白边并导出深暗底图")
+    p = commands.add_parser("qa-cutout", help="检测白边并导出深暗底图（可选 --clean-out 净化透明通道噪声）")
     p.add_argument("--image", required=True)
     p.add_argument("--out")
+    p.add_argument("--clean-out", help="输出清除 Alpha=0 隐藏噪声并去白晕后的透明 PNG 路径")
     p = commands.add_parser("qa-frames", help="采样视频并检查跳帧与接缝")
     p.add_argument("--video", required=True)
     p.add_argument("--fps", type=float, required=True, help="采样帧率")
     p.add_argument("--window", type=float)
     p.add_argument("--check-loop-seam", action="store_true")
     p.add_argument("--contact-sheet")
+    p.add_argument("--report", help="质检 JSON，写入 qa/<shot_id>.frames.json")
+    p = commands.add_parser("qa-audio", help="检测原声中的持续谐波")
+    p.add_argument("--media", required=True)
+    p.add_argument("--sample-rate", type=int, default=16000)
+    p.add_argument("--report", help="质检 JSON，写入 qa/<shot_id>.audio.json")
+    p = commands.add_parser("close-loop", help="搜索周期切点并交叉溶解")
+    p.add_argument("--frames-dir", required=True)
+    p.add_argument("--fps", type=float, required=True)
+    p.add_argument("--crossfade-frames", type=int)
+    p.add_argument("--min-loop-sec", type=float, default=1.5)
+    p.add_argument("--out", required=True)
+    p = commands.add_parser("serve", help="启动回环地址导演台")
+    p.add_argument("--plan", required=True)
+    p.add_argument("--project-dir", required=True)
+    p.add_argument("--port", type=int, default=8788)
+    p = commands.add_parser("bunko", help="解析指定角色原画与色板")
+    p.add_argument("--visual-dna", required=True)
+    p.add_argument("--character-id", required=True)
+    p = commands.add_parser("build-timeline", help="编译质检截尾、音轨与配乐鼓点")
+    p.add_argument("--plan", required=True)
+    p.add_argument("--project-dir", required=True)
+    p.add_argument("--out", help="默认工程下 work 目录")
+    grid = p.add_mutually_exclusive_group()
+    grid.add_argument("--bgm-project")
+    grid.add_argument("--wav")
+    grid.add_argument("--beats", type=float, nargs="+")
+    p.add_argument("--max-shift-sec", type=float, default=.18)
+    p.add_argument("--render", help="按 clips.json 精确混流输出 MP4")
+    p.add_argument("--preview", action="store_true", help="配合 --render 仅预览前 2 秒")
+    p = commands.add_parser("upscale", help="本机锁定分块 256、倍率 4")
+    p.add_argument("--frames-dir", "--input", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--mode", choices=sorted(quote_gate.ALLOWED_MODES), default="tvc_trailer")
+    p.add_argument("--allow-over-300", action="store_true")
+    p = commands.add_parser("render-pack", help="用本机 Edge / Chrome 逐帧渲染动效包")
+    p.add_argument("--pack", required=True, choices=["pack_01_tvc_macro", "pack_02_product_launch"])
+    p.add_argument("--out", required=True, help="PNG 序列目录或 .mp4 文件")
+    p.add_argument("--fps", type=int, choices=[50,60])
+    p.add_argument("--aspect-ratio", choices=["16:9", "9:16", "1:1"])
+    p.add_argument("--width", type=int)
+    p.add_argument("--height", type=int)
+    p.add_argument("--start-frame", type=int, default=0)
+    p.add_argument("--frames", type=int)
+    p.add_argument("--config", help="Typography JSON 文件")
     p = commands.add_parser("clean-patch", help="批量回贴序列帧")
     p.add_argument("--frames-dir", required=True)
     p.add_argument("--clean-base", required=True)
     p.add_argument("--box", type=float, nargs=4, default=clean_patch.BOX)
     p.add_argument("--feather", type=int, default=12)
+    p.add_argument("--max-shift", type=int, default=4)
     p.add_argument("--out", required=True)
     p = commands.add_parser("audio-plan", help="生成配乐节拍网格")
     p.add_argument("--bgm-project")
@@ -88,9 +135,40 @@ def main(argv=None):
         elif action == "quote":
             result = quote_gate.estimate_quote(plan)
         elif action == "board":
-            result = quote_gate.render_director_board_html(plan, quote_gate.estimate_quote(plan), args.out)
+            result = quote_gate.render_director_board_html(plan, quote_gate.estimate_quote(plan), args.out,
+                                                          plan_path=args.plan)
+        elif action == "serve":
+            from .studio_server import serve
+            serve(args.plan, args.project_dir, args.port)
+            return 0
+        elif action == "render-pack":
+            from .pack_renderer import render_pack
+            result = render_pack(args.pack, args.out, fps=args.fps, aspect_ratio=args.aspect_ratio,
+                                 width=args.width, height=args.height, start_frame=args.start_frame,
+                                 frames=args.frames, config=read_json(args.config) if args.config else None)
+        elif action == "bunko":
+            result = quote_gate.resolve_bunko_visual_dna(args.visual_dna, args.character_id)
+        elif action == "build-timeline":
+            if args.preview and not args.render:
+                raise ValueError("--preview requires --render")
+            if args.render and quote_gate.output_path(args.render).suffix.lower() != ".mp4":
+                raise ValueError("--render requires an MP4 destination")
+            result = fast_assembler.compile_project_timeline(
+                plan, args.project_dir, args.out, beat_times=args.beats, bgm_project=args.bgm_project,
+                wav_path=args.wav, max_shift_sec=args.max_shift_sec)
+            if args.render:
+                result["output"] = str(fast_assembler.assemble_timeline(plan, result, args.render,
+                                                                       preview=args.preview))
+        elif action == "upscale":
+            result = fast_assembler.upscale_frame_directory(args.frames_dir, args.out, args.mode,
+                                                             allow_over_300=args.allow_over_300)
+        elif action == "close-loop":
+            result = frame_qa.close_loop_frame_directory(args.frames_dir, args.out, args.fps,
+                                                         args.crossfade_frames, args.min_loop_sec)
+        elif action == "qa-audio":
+            result = audio_sync.audit_media_asmr_purity(args.media, args.sample_rate)
         elif action == "qa-cutout":
-            result = frame_qa.audit_cutout_dark_matte(args.image, args.out)
+            result = frame_qa.audit_cutout_dark_matte(args.image, args.out, clean_out_png=getattr(args, "clean_out", None))
         elif action == "qa-frames":
             if args.contact_sheet:
                 quote_gate.output_path(args.contact_sheet)
@@ -101,7 +179,8 @@ def main(argv=None):
         elif action == "audio-plan":
             result = audio_sync.load_beat_grid(args.bgm_project, args.wav, args.duration)
         elif action == "clean-patch":
-            result = clean_patch.patch_frame_directory(args.frames_dir, args.clean_base, args.out, args.box, args.feather)
+            result = clean_patch.patch_frame_directory(args.frames_dir, args.clean_base, args.out, args.box,
+                                                        args.feather, max_shift_px=args.max_shift)
         elif action == "colab-pack":
             result = colab_burst.generate_colab_job_bundle(read_json(args.job_spec), args.out)
         elif action == "export-draft":
@@ -122,7 +201,7 @@ def main(argv=None):
                 )
             if cmd and cmd[-1] == str(final_out) and not final_out.is_dir():
                 final_out.parent.mkdir(parents=True, exist_ok=True)
-                tmp_out = final_out.parent / f".fvd_tmp_{uuid.uuid4().hex}{final_out.suffix}"
+                tmp_out = quote_gate.output_path(final_out.parent / f".fvd_tmp_{uuid.uuid4().hex}{final_out.suffix}")
                 try:
                     subprocess.run([*cmd[:-1], str(tmp_out)], check=True)
                     final_out = quote_gate.output_path(final_out)
@@ -137,9 +216,11 @@ def main(argv=None):
             else:
                 subprocess.run(cmd, check=True)
             result = args.out
+        if getattr(args, "report", None):
+            quote_gate.atomic_write_text(args.report, json.dumps(result, ensure_ascii=False, indent=2))
         print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
         return int(action == "qa-cutout" and not result["passed"])
-    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
         print(exc, file=sys.stderr)
         return 2
 

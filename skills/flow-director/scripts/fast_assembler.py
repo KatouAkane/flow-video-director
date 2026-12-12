@@ -5,12 +5,17 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import uuid
 from pathlib import Path
 
 if __package__:
+    from .audio_sync import load_beat_grid, snap_cuts_to_beats
+    from .colab_burst import decide_compute_route
     from .quote_gate import atomic_write_text, output_path, validate_project_plan
 else:
+    from audio_sync import load_beat_grid, snap_cuts_to_beats
+    from colab_burst import decide_compute_route
     from quote_gate import atomic_write_text, output_path, validate_project_plan
 
 RESOLUTION_TABLE = {
@@ -299,7 +304,244 @@ def build_making_of_command(before_media, after_media, out_mp4, aspect_ratio="16
             "1:a?", "-pix_fmt", "yuv420p", "-c:v", "libx264", dest]
 
 
-def export_jianying_draft_minimal(plan, resolved_clips, out_draft_dir):
+STILLS = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
+VIDEOS = (".mp4", ".mov", ".mkv", ".webm", ".avi")
+
+
+def _within(root, path):
+    resolved = output_path(path)
+    if not resolved.is_relative_to(root):
+        raise ValueError(f"Path leaves project directory: {path}")
+    return resolved
+
+
+def _qa_report(root, shot_id, kind, media):
+    path = _within(root, root / "qa" / f"{shot_id}.{kind}.json")
+    if not path.exists():
+        return None
+    if path.stat().st_mtime_ns < media.stat().st_mtime_ns:
+        raise ValueError(f"Stale QA report for {shot_id}: rerun qa-{kind} after replacing media")
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(data, dict):
+        raise ValueError(f"Invalid QA report: {path}")
+    return data
+
+
+def _seconds(value):
+    if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+        raise ValueError(f"Invalid timeline time: {value}")
+    return round(value, 6)
+
+
+def _resolve_clip(root, shot):
+    sid = shot["shot_id"]
+    for ext in VIDEOS + STILLS:
+        media = _within(root, root / "inbox" / f"{sid}{ext}")
+        if media.is_file() and media.suffix.lower() == ext:
+            break
+    else:
+        raise FileNotFoundError(f"Missing media for inbox/{sid}")
+
+    # Never extend a clip beyond its verified interval to hit a beat.
+    start, limit = 0., math.inf
+    frames = _qa_report(root, sid, "frames", media)
+    if frames is not None:
+        start = _seconds(frames.get("trim_start_sec"))
+        limit = round(_seconds(frames.get("trim_end_sec")) - start, 6)
+        if limit <= 0:
+            raise ValueError(f"Empty QA window for {sid}")
+    still = media.suffix.lower() in STILLS
+    audio = _qa_report(root, sid, "audio", media) or {}
+    if any(type(audio[key]) is not bool for key in ("has_audio", "is_clean_asmr", "mute_original") if key in audio):
+        raise ValueError(f"Invalid QA audio flags for {sid}")
+    has_audio = not still and audio.get("has_audio", True)
+    clean = not has_audio or audio.get("is_clean_asmr") is True
+    mute = has_audio and (not clean or audio.get("mute_original", False))
+    clip = dict(shot_id=sid, path=str(media), source_start_sec=start,
+                duration_sec=min(_seconds(shot["duration_sec"]), limit),
+                has_audio=has_audio, is_clean_asmr=clean, mute_original=mute)
+    if has_audio and not mute:
+        clip["asmr_path"] = str(media)
+    return clip, limit
+
+
+def _timeline_music(root, links, bgm_project, wav_path, duration, sandbox):
+    def resolve(path):
+        path = root / path
+        return _within(root, path) if sandbox else path.resolve()
+
+    if not (bgm_project or wav_path):
+        bgm_project = links.get("muse_wish_project_json")
+        external = links.get("external_bgm_path")
+        if external and not bgm_project:
+            if Path(external).suffix.lower() != ".wav":
+                return [], str(resolve(external))
+            wav_path = external
+    if not (bgm_project or wav_path):
+        return [], None
+    grid = load_beat_grid(resolve(bgm_project) if bgm_project else None,
+                          resolve(wav_path) if wav_path else None, duration)
+    audio = grid["audio_path"] or links.get("external_bgm_path")
+    return grid["beat_times_sec"], str(resolve(audio)) if audio else None
+
+
+def _apply_beats(clips, limits, beats, max_shift):
+    original = [0.]
+    for clip in clips:
+        original.append(round(original[-1] + clip["duration_sec"], 6))
+    cuts = snap_cuts_to_beats(original[1:-1], [_seconds(t) for t in beats], _seconds(max_shift))
+    times = original.copy()
+    for i, cut in enumerate(cuts, 1):
+        # Respect both neighboring windows, including the previous adjusted cut.
+        if (0 < round(cut - times[i-1], 6) <= limits[i-1]
+                and 0 < round(times[i+1] - cut, 6) <= limits[i]):
+            times[i] = cut
+    for i, clip in enumerate(clips):
+        clip["start_sec"] = times[i]
+        clip["duration_sec"] = round(times[i+1] - times[i], 6)
+        clip["source_end_sec"] = round(clip["source_start_sec"] + clip["duration_sec"], 6)
+    return times[-1]
+
+
+def _write_manifest(path, clips):
+    lines = ["ffconcat version 1.0"]
+    for clip in clips:
+        source = Path(clip["path"])
+        # Relative names avoid drive letters being treated as URI schemes.
+        name = source.as_posix()
+        if source.drive == path.drive:
+            name = Path(os.path.relpath(source, path.parent)).as_posix()
+        escaped = name.replace("'", "'\\''")
+        lines.append(f"file '{escaped}'")
+        if source.suffix.lower() in VIDEOS:
+            lines += [f"inpoint {clip['source_start_sec']:.6f}",
+                      f"outpoint {clip['source_end_sec']:.6f}"]
+        lines.append(f"duration {clip['duration_sec']:.6f}")
+    staged = _within(path.parent, path.parent / f".fvd_tmp_{uuid.uuid4().hex}.ffconcat")
+    try:
+        atomic_write_text(staged, "\n".join(lines) + "\n")
+        if validate_ffconcat_manifest(staged) != [Path(c["path"]) for c in clips]:
+            raise ValueError("Unexpected media in compiled manifest")
+        os.replace(staged, _within(path.parent, path))
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+def compile_project_timeline(plan, project_dir, out_dir=None, *, beat_times=None,
+                             bgm_project=None, wav_path=None, max_shift_sec=.18, sandbox=False):
+    """Compile the inbox in plan order. Absent audio QA never authorizes original sound."""
+    errors = validate_project_plan(plan)
+    if errors:
+        raise ValueError("\n".join(errors))
+    root = output_path(project_dir)
+    dest = _within(root, root / "work") if out_dir is None else output_path(out_dir)
+    if sandbox:
+        dest = _within(root, dest)
+    manifest = _within(dest, dest / "timeline.ffconcat")
+    clips_path = _within(dest, dest / "clips.json")
+    clips, limits = zip(*(_resolve_clip(root, shot) for shot in plan["shots"]))
+    clips = list(clips)
+    duration = sum(clip["duration_sec"] for clip in clips)
+    grid, audio = _timeline_music(root, plan.get("ecosystem_links", {}), bgm_project, wav_path, duration, sandbox)
+    if audio and Path(audio).suffix.lower() not in (".wav", ".mp3", ".m4a", ".aac", ".flac"):
+        raise ValueError(f"Invalid BGM path: {audio}")
+    duration = _apply_beats(clips, limits, grid if beat_times is None else beat_times, max_shift_sec)
+    _write_manifest(manifest, clips)
+    atomic_write_text(clips_path, json.dumps(clips, ensure_ascii=False, indent=2))
+    return dict(manifest_path=str(manifest), clips_path=str(clips_path), clips=clips,
+                duration_sec=duration, audio_path=audio)
+
+
+def upscale_frame_directory(frames_dir, out_dir, mode="tvc_trailer", allow_over_300=False):
+    """Stage and verify a complete frame set before publishing any ESRGAN output."""
+    source = Path(frames_dir).resolve()
+    frames = list(source.iterdir())
+    if not frames or any(not f.is_file() or f.suffix.lower() not in STILLS for f in frames):
+        raise ValueError("Expected an image-only frame directory")
+    total = len(frames)
+    route = decide_compute_route(total)
+    if route["target"] != "local_5070" and not allow_over_300:
+        raise ValueError(f"{total} frames: use colab-pack or explicitly pass --allow-over-300")
+    dest = output_path(out_dir)
+    if dest.is_relative_to(source):
+        raise ValueError("Upscale output overlaps source directory")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dest.parent, prefix=".fvd_upscale_") as tmp:
+        stage = output_path(tmp)
+        cmd = build_upscale_command(source, stage, mode)
+        subprocess.run(cmd, check=True)
+        rendered = list(stage.iterdir())
+        if len(rendered) != total or any(not p.is_file() or p.suffix.lower() not in STILLS
+                                         or not p.stat().st_size for p in rendered):
+            raise ValueError(f"Incomplete upscale: expected {total} images")
+        targets = [(_within(stage, p), _within(dest, dest / p.name)) for p in rendered]
+        dest.mkdir(parents=True, exist_ok=True)
+        for src, dst in targets:
+            os.replace(src, dst)
+    return dict(total_frames=total, target="local_5070", recommended_target=route["target"], out_dir=str(dest))
+
+
+def assemble_timeline(plan, timeline, out_mp4, *, preview=False, prefer_nvenc=True):
+    """Decode separately for frame-accurate inpoints, stills and heterogeneous audio."""
+    dest = output_path(out_mp4)
+    target_res = "720p" if preview else plan.get("target_resolution", "4k")
+    width, height = RESOLUTION_TABLE[target_res][plan["aspect_ratio"]]
+    fps = plan["fps"]
+    total = min(2., timeline["duration_sec"]) if preview else timeline["duration_sec"]
+    clips = [c for c in timeline["clips"] if c["start_sec"] < total]
+    bgm = timeline.get("audio_path")
+    sound = bool(bgm) or any(c.get("asmr_path") for c in clips)
+    cmd = [resolve_tool("ffmpeg"), "-nostdin", "-v", "error", "-y"]
+    filters, inputs = [], []
+    for i, clip in enumerate(clips):
+        path = clip["path"]
+        ext = Path(path).suffix.lower()
+        duration = min(clip["duration_sec"], total - clip["start_sec"])
+        cmd += ["-protocol_whitelist", "file"]
+        if ext in STILLS:
+            cmd += ["-f", "image2", "-pattern_type", "none", "-loop", "1", "-framerate", str(fps)]
+        else:
+            demuxer = {".mp4": "mov", ".mov": "mov", ".mkv": "matroska", ".webm": "matroska", ".avi": "avi"}
+            cmd += ["-f", demuxer[ext], "-ss", f"{clip['source_start_sec']:.6f}"]
+        cmd += ["-t", f"{duration:.6f}", "-i", path]
+        if i == 0:
+            codec = _encoder(cmd, prefer_nvenc, False)
+        sharpen = ",cas=0.4" if preview else ""
+        filters.append(f"[{i}:v:0]setpts=PTS-STARTPTS,fps={fps},"
+                       f"scale={width}:{height}:flags=lanczos:force_original_aspect_ratio=decrease,"
+                       f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p{sharpen},"
+                       f"tpad=stop_mode=clone:stop_duration={duration:.6f},trim=duration={duration:.6f}[v{i}]")
+        inputs.append(f"[v{i}]")
+        if sound:
+            audio = (f"[{i}:a:0]aformat=sample_rates=48000:channel_layouts=stereo,apad"
+                     if clip.get("asmr_path") and not clip["mute_original"] else "anullsrc=r=48000:cl=stereo")
+            filters.append(f"{audio},atrim=duration={duration:.6f},asetpts=PTS-STARTPTS[a{i}]")
+            inputs.append(f"[a{i}]")
+    filters.append(f"{''.join(inputs)}concat=n={len(clips)}:v=1:a={int(sound)}[video]" + ("[orig]" if sound else ""))
+    if sound:
+        mix = "[orig]"
+        if bgm:
+            demuxer = {".wav": "wav", ".mp3": "mp3", ".m4a": "mov", ".aac": "aac", ".flac": "flac"}
+            cmd += ["-protocol_whitelist", "file", "-f", demuxer[Path(bgm).suffix.lower()],
+                    "-t", f"{total:.6f}", "-i", bgm]
+            filters.append(f"[{len(clips)}:a:0]aresample=48000,aloop=loop=-1:size={math.ceil(total*48000)},"
+                           f"atrim=duration={total:.6f}[bgm]")
+            mix += "[bgm]amix=inputs=2:duration=first:normalize=0,"
+        filters.append(mix + "loudnorm=I=-14:TP=-1.5:LRA=11[audio]")
+    cmd += ["-filter_complex", ";".join(filters), "-map", "[video]", "-c:v", codec, "-pix_fmt", "yuv420p", "-r", str(fps)]
+    if sound:
+        cmd += ["-map", "[audio]", "-c:a", "aac", "-ar", "48000"]
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = _within(dest.parent, dest.parent / f".fvd_tmp_{uuid.uuid4().hex}.mp4")
+    try:
+        subprocess.run([*cmd, "-t", f"{total:.6f}", str(tmp)], check=True)
+        os.replace(tmp, _within(dest.parent, dest))
+    finally:
+        tmp.unlink(missing_ok=True)
+    return dest
+
+
+def export_jianying_draft_minimal(plan, resolved_clips, out_draft_dir, *, audio_path=None):
     errors = validate_project_plan(plan, out_draft_dir)
     if errors:
         raise ValueError("\n".join(errors))
@@ -346,11 +588,14 @@ def export_jianying_draft_minimal(plan, resolved_clips, out_draft_dir):
         clip = by_id[sid]
         duration = round(clip.get("duration_sec", shot["duration_sec"])*1_000_000)
         start = round(clip.get("source_start_sec", 0)*1_000_000)
-        add("video" if shot["kind"].startswith("flow_") else "card", clip["path"], time, duration, start)
-        if clip.get("asmr_path") and clip.get("is_clean_asmr") is True:
+        visual_track = "video" if shot["kind"].startswith("flow_") else "card"
+        add(visual_track, clip["path"], time, duration, start)
+        if clip.get("mute_original") or clip.get("asmr_path"):
+            tracks[visual_track]["segments"][-1]["volume"] = 0.0
+        if clip.get("asmr_path") and clip.get("is_clean_asmr") is True and not clip.get("mute_original"):
             add("asmr", clip["asmr_path"], time, duration, start)
         time += duration
-    bgm = plan.get("ecosystem_links", {}).get("external_bgm_path")
+    bgm = audio_path or plan.get("ecosystem_links", {}).get("external_bgm_path")
     if bgm:
         add("bgm", bgm, 0, time)
     draft_id = uid()
@@ -359,8 +604,8 @@ def export_jianying_draft_minimal(plan, resolved_clips, out_draft_dir):
                 materials=materials, tracks=list(tracks.values()))
     meta = dict(draft_id=draft_id, draft_name=plan.get("title", plan["project_id"]),
                 draft_fold_path=str(dest), tm_duration=time)
-    content_dest = output_path(dest / "draft_content.json")
-    meta_dest = output_path(dest / "draft_meta_info.json")
+    content_dest = _within(dest, dest / "draft_content.json")
+    meta_dest = _within(dest, dest / "draft_meta_info.json")
     dest.mkdir(parents=True, exist_ok=True)
     atomic_write_text(content_dest, json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     atomic_write_text(meta_dest, json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")

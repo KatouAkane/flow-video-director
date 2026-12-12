@@ -1,9 +1,16 @@
 """Offline tonal contamination detection and cut timing."""
 import json
+import subprocess
+import tempfile
 import wave
 from pathlib import Path
 
 import numpy as np
+
+if __package__:
+    from .quote_gate import output_path
+else:
+    from quote_gate import output_path
 
 
 def evaluate_asmr_purity(pcm_mono, sample_rate):
@@ -37,10 +44,16 @@ def evaluate_asmr_purity(pcm_mono, sample_rate):
                 tonal_peak_ratio=float(np.mean(np.array(concentration)[active])) if active.any() else 0.)
 
 
-def _wav_beats(path, duration):
-    with wave.open(str(path), "rb") as wav:
-        width, rate, channels = wav.getsampwidth(), wav.getframerate(), wav.getnchannels()
-        raw = wav.readframes(min(wav.getnframes(), int(duration*rate)))
+def _read_wav(path, duration=None):
+    try:
+        with wave.open(str(path), "rb") as wav:
+            width, rate, channels = wav.getsampwidth(), wav.getframerate(), wav.getnchannels()
+            count = wav.getnframes() if duration is None else min(wav.getnframes(), int(duration*rate))
+            raw = wav.readframes(count)
+    except (wave.Error, EOFError) as exc:
+        raise ValueError(f"Invalid PCM WAV: {path}") from exc
+    if width not in (1, 2, 3, 4) or len(raw) != count * width * channels:
+        raise ValueError(f"Unsupported or truncated PCM WAV: {path}")
     if width == 3:
         b = np.frombuffer(raw, dtype=np.uint8).astype(np.int32).reshape(-1, 3)
         signed = b[:, 0] | (b[:, 1] << 8) | (b[:, 2] << 16)
@@ -49,9 +62,42 @@ def _wav_beats(path, duration):
         samples = np.frombuffer(raw, {1:"u1", 2:"<i2", 4:"<i4"}[width]).astype(float)
         if width == 1:
             samples -= 128
+    return samples.reshape(-1, channels) / (1 << (8*width - 1)), rate
+
+
+def audit_media_asmr_purity(media_path, sample_rate=16000):
+    """Use native PCM for WAV and decode the first audio stream of a local video."""
+    if isinstance(sample_rate, bool) or not isinstance(sample_rate, int) or sample_rate <= 400:
+        raise ValueError("Expected a sampling rate above 400 Hz")
+    media = Path(media_path).resolve(strict=True)
+    if media.suffix.lower() == ".wav":
+        samples, rate = _read_wav(media)
+    else:
+        if __package__:
+            from .fast_assembler import resolve_tool
+        else:
+            from fast_assembler import resolve_tool
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = output_path(Path(tmp) / "mono.wav")
+            fmt = ["-protocol_whitelist", "file", "-f", "mov"] if media.suffix.lower() == ".mp4" else []
+            cmd = [resolve_tool("ffmpeg"), "-nostdin", "-v", "error", "-xerror",
+                   *fmt, "-i", str(media), "-map", "0:a:0", "-vn", "-ac", "1", "-ar", str(sample_rate),
+                   "-c:a", "pcm_s16le", str(wav)]
+            decoded = subprocess.run(cmd, stderr=subprocess.PIPE)
+            if decoded.returncode:
+                message = decoded.stderr.decode("utf-8", errors="replace")
+                if "matches no streams" in message or "does not contain any stream" in message:
+                    return dict(has_audio=False, is_clean_asmr=True, mute_original=False)
+                raise ValueError(f"Audio decode failed: {message.strip()}")
+            samples, rate = _read_wav(wav)
+    return dict(has_audio=True, sample_rate=rate, **evaluate_asmr_purity(samples.mean(1), rate))
+
+
+def _wav_beats(path, duration):
+    samples, rate = _read_wav(path, duration)
     if not samples.size:
         return []
-    mono_power = np.square(samples.reshape(-1, channels)).mean(1)
+    mono_power = np.square(samples).mean(1)
     hop = max(1, round(.01*rate))
     envelope = np.pad(mono_power, (0, -len(mono_power) % hop)).reshape(-1, hop).mean(1)
     onset = np.maximum(0., np.diff(envelope, prepend=0.))

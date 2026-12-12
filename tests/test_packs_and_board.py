@@ -56,7 +56,13 @@ class PacksAndBoardTests(unittest.TestCase):
                 "resolveFps",
             ):
                 self.assertIn(symbol, js_text)
+            if pack_id == "pack_01_tvc_macro":
+                self.assertIn('id="btn-guide" aria-pressed="true"', html_text)
+                self.assertIn('btnGuide.setAttribute("aria-pressed"', js_text)
             if pack_id == "pack_02_product_launch":
+                self.assertIn('class="feature-editor"', html_text)
+                self.assertIn('id="btn-reset"', html_text)
+                self.assertIn('label: "GitHub Outro"', js_text)
                 self.assertIn("features", meta["defaults"])
                 self.assertIn("nextConfig.features", js_text)
                 self.assertIn("normalizeFeatures", js_text)
@@ -106,6 +112,21 @@ class PacksAndBoardTests(unittest.TestCase):
         ):
             self.assertIn(marker, text)
 
+    def test_watermark_controls_only_on_flow_or_explicit_patch(self):
+        from scripts.director_board import monitor
+
+        plan = example("tvc_trailer")
+        brand, flow, outro = plan["shots"]
+        with tempfile.TemporaryDirectory() as tmp:
+            for shot in (brand, flow, outro, dict(outro, clean_base_image="base.png"),
+                         dict(outro, watermark_box_norm=[.8, .8, .95, .95])):
+                html = monitor(plan, shot, Path(tmp), False)
+                self.assertIn('class="corners"', html)
+                self.assertIn('class="reticle"', html)
+                for marker in ("data-box=", 'class="ring"', 'class="fade"', 'class="box"',
+                               'class="rail tools"', 'class="rail coords"', "data-save"):
+                    self.assertEqual(marker in html, shot not in (brand, outro), marker)
+
     def test_polished_director_board_themes_and_offline_isolation(self):
         plan = example("tvc_trailer")
         plan["title"] = '<script>alert("x")</script> 首发宣传片'
@@ -118,6 +139,13 @@ class PacksAndBoardTests(unittest.TestCase):
             'data-theme="dark"',
             ':root[data-theme="light"]',
             'id="theme-toggle"',
+            '--muted:#8E8E98',
+            'id="modal-title"',
+            '12 帧质检接触表',
+            '2s 极速预览成片',
+            'PowerShell 离线制片流水线',
+            'master_1080p.mp4',
+            '1080p NVENC 正式合片',
             "window.__setTheme",
             "clipboard.writeText",
             "inbox/S02_amber_flow.mp4",

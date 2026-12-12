@@ -19,13 +19,16 @@
 ```text
 skills/flow-director/scripts/
 ├── __init__.py
-├── quote_gate.py        # Gate 0 & 静态风控拦截器 + 5块式Prompt编译器 + 离线导演台 director_board.html 生成器
+├── quote_gate.py        # Gate 0、输出路径、报价明细、bunko 原画与五段 Prompt
+├── director_board.py    # 离线文件与 Studio 共用的单页 HTML、内联 CSS / SVG / JS
+├── studio_server.py     # 回环地址上的工程服务、审批、质检和母带交付
+├── pack_renderer.py     # 独立浏览器配置目录、CDP 逐帧截图与 image2pipe
 ├── frame_qa.py          # Gate 1 (深暗底抠图白边数值检测) & Gate 2 (相邻帧位移跳帧 + 12帧接触表 + 自动截尾 + 循环MSE)
 ├── clean_patch.py       # Gate 3: Clean Base Patch 环带线性亮度对齐 + 二维升余弦边缘羽化无损去水印
 ├── audio_sync.py        # NumPy 频谱提纯 Veo 原生干声 ASMR + 本地WAV/muse-wish-studio BPM 节拍网格对齐
 ├── colab_burst.py       # RTX 5070 8G 本地 vs Colab 路由判定 + 带 finally: runtime.unassign() 的云端包编译器
 ├── fast_assembler.py    # Python+FFmpeg NVENC 快轨合片器 + 720p->4K (-t 256) 超分调度 + --making-of 分屏花絮 + 剪映草稿导出
-└── director_cli.py      # 统一 CLI 入口 (validate / quote / board / qa-frames / clean-patch / audio-plan / colab-pack / assemble)
+└── director_cli.py      # CLI 入口，参数见 skills/flow-director/SKILL.md
 ```
 
 ---
@@ -39,7 +42,7 @@ skills/flow-director/scripts/
    - **安全红线静态扫描**：递归扫描整个 `plan` 的所有字符串值，一旦命中 `gflow-cli`、`ffroliva`、`/Applications/Editroom.app`、无头 `reCAPTCHA` 逆向标记、或非 `720p` 的 `native_download_res`（如 `"1080p"` 云端超分直导），立即返回含 `[REDLINE_VIOLATION]` 前缀的阻断错误列表。
 2. **`estimate_quote(plan: dict) -> dict`**：
    - 计算每个镜头的预计消耗：
-     - `static_4k_brand` / `code_motion_card`：若走本地图片/ComfyUI 则 `0` Flow 积分；若走 Flow `Nano Banana 2` 静帧按 `2` 积分/张 × `candidates_multiplier`；
+     - `static_4k_brand` / `code_motion_card` 使用 `local` 为 0 分，`nano_banana_2` 和 `nano_banana_3` 均按 2 分/张 × `candidates_multiplier` 估算。
      - `flow_macro_video` / `flow_loop_wallpaper`（`flow_browser` / `flow_inbox`）：默认 `Veo 3.1 - Fast / Lite` `720p` 按 **`10` 积分 / 段** × `candidates_multiplier`（对齐实测：单条壁纸 `10` 积分，5 镜商业片 `x1~x2` 约 `50–100` 积分）；
      - `volcengine_seedance`：按 `Seedance 2.0 mini 720p` `¥0.50 / 秒`（4 秒起计费 = `¥2.0 / 段` × `candidates_multiplier`）；
      - `gemini_veo_api`：按量 USD 估算（默认 `$0.35 / 秒` × `duration_sec` × `candidates_multiplier`）。
@@ -65,7 +68,7 @@ skills/flow-director/scripts/
 
 ### 3.3 `clean_patch.py`（`Clean Base Patch` 原画角落亮度对齐 + 二维升余弦羽化无损去水印）
 
-1. **`apply_clean_base_patch(frame_rgb: np.ndarray, clean_base_rgb: np.ndarray, box_norm: tuple[float, float, float, float] = (0.86, 0.88, 0.995, 0.995), feather_px: int = 12, ring_px: int = 10) -> np.ndarray`**：
+1. **`apply_clean_base_patch(frame_rgb: np.ndarray, clean_base_rgb: np.ndarray, box_norm: tuple[float, float, float, float] = (0.86, 0.88, 0.995, 0.995), feather_px: int = 12, ring_px: int = 10, max_shift_px: int = 4) -> np.ndarray`**
    - 若 `clean_base_rgb` 分辨率与 `frame_rgb`（如 `720p`）不同，先用 `Image.Resampling.LANCZOS` 将无水印原画等比缩放到与 `frame_rgb` 完全一致的 `(W, H)`；
    - 将归一化水印区域 `(x0, y0, x1, y1)` 映射为像素框 `[px0, py0, px1, py1]`，并向外扩展 `feather_px` 作为补丁区 `P`，再向外扩展 `ring_px`（不含 `P` 内部水印核心区）作为干净参考环带 `R`；
    - **逐通道线性亮度/色温对齐**：在参考环带 `R` 上对 R/G/B 各通道拟合仿射变换 $\hat{B}_c = a_c \cdot B_c + b_c$，其中斜率 $a_c = \text{clip}(\sigma(F_{R,c}) / \max(\sigma(B_{R,c}), 1.0), 0.75, 1.35)$，截距 $b_c = \mu(F_{R,c}) - a_c \cdot \mu(B_{R,c})$，消除 Flow 视频编码造成的轻微全局伽马/亮度偏移；
@@ -104,7 +107,45 @@ skills/flow-director/scripts/
 
 ---
 
-## 4. M2 阶段预留接口（由 Antigravity `Neon High` 接棒完成）
+## 4. 导演台与本地媒体处理
 
-- `skills/flow-director/SKILL.md`：完整双模导演主控 SOP、`browser` 子代理操控 `flow.google.com` 交互剧本与 `research` 子代理审图提示词模板；
-- `skills/flow-director/packs/pack_01_tvc_macro/` & `pack_02_product_launch/`：基于 `HTML + CSS + GSAP`（Apache-2.0 / MIT）的高审美商业字卡与产品宣传片 `50/60fps` 确定性帧渲染模板包及浏览器视觉验收。
+### 4.1 质检、修补与闭环
+
+- `qa-cutout --clean-out` 先归零透明噪声，再按覆盖率 `a = alpha / 255` 对可疑白底边缘做 `clip((RGB - (1-a)*255) / max(a, .08), 0, 255)`。先从 3×3、再从 5×5 窗口取 alpha ≥ 220 的前景样本，选最接近局部均值的实际颜色。低覆盖率或高白污染优先用前景恢复。对净化后的 PNG 重新测量暗底白边。
+- 配准在干净环带 R 内比较去均值灰度 MSE。两个方向分别搜索 ±`max_shift_px` 整像素，同分取最短位移，0 禁用搜索。以同一偏移采样原画的环带与补丁，越界取最近边界像素，然后执行 §3.3 的通道增益和羽化。
+- `make_seamless_loop_frames(frames, fps, crossfade_frames=None, min_loop_sec=1.5)` 返回 `(RGB帧列表, 复测报告)`。在首尾各四分之一段、最多各 1 秒内分条累积亮度 MSE，排除短于最短时长的区间，同分优先长区间。尾部 K 帧按 `(1-cos(π(i+1)/K))/2` 叠入入点前的帧，预留不足时延用首帧。默认约 120 ms，首尾已相同则跳过。复测 `loop_seamless` 后才输出连续 PNG。
+- `audit_media_asmr_purity(media_path, sample_rate=16000)` 直读 8/16/24/32 位 PCM WAV 并合并声道，视频由 FFmpeg 解码第一音轨至临时单声道 PCM。缺音轨返回 `has_audio=false, is_clean_asmr=true, mute_original=false`。损坏的媒体返回解码错误。仪表里的纯净度为 `100 × (1 - tonal_contamination_score)`，用于判断持续谐波污染。
+- `resolve_bunko_visual_dna(path, character_id)` 支持按 id 检索 characters 数组或映射。原画相对路径以 DNA 文件所在目录为基准，返回 `character_id`、`locked_ref_image` 绝对路径和原始 `palette_hex`。未锁脸或缺失角色时报错。
+
+### 4.2 时间线与本地路由
+
+`compile_project_timeline(plan, project_dir, out_dir=None, *, beat_times=None, bgm_project=None, wav_path=None, max_shift_sec=.18, sandbox=False)` 依照工程镜头顺序解析 `inbox/<shot_id>.*`，优先 MP4，兼容 MOV/MKV/WebM/AVI 与 PNG/JPEG/WebP/BMP。两个可选的报告源如下。
+
+| 工程相对路径 | 用途 |
+| --- | --- |
+| `qa/<shot_id>.frames.json` | 按 `[trim_start_sec, trim_end_sec)` 裁剪，保留时长不超过可用窗口 |
+| `qa/<shot_id>.audio.json` | 按 `has_audio`、`is_clean_asmr` 和 `mute_original` 决定原声轨，未经质检的原声默认静音 |
+
+既有报告早于素材则要求重新质检。内部切点可吸附到显式秒数、muse 工程或 WAV 鼓点，移动前检查相邻两段都在各自可用窗口内。默认目录 `work/` 中的 `timeline.ffconcat` 为无 BOM UTF-8，经 `validate_ffconcat_manifest` 反读并比对媒体顺序。同期的 `clips.json` 数组记录媒体路径、源入出点、时间线起点、时长和声音策略。
+
+`assemble_timeline` 使用编译后的 clips 逐段解码，统一画幅与帧率，补齐静帧时长，按段筛选原声并可选混入循环配乐。直接读取 ffconcat 只提供媒体与时间边界，按镜静音和混合静帧请走 `build-timeline --render` 或 Studio。预览最多 2 秒，720p Lanczos + CAS。正式交付采用工程 `target_resolution`（缺省 `4k`）与工程帧率，依次探测 h264_nvenc、hevc_nvenc，最后回退 libx264。
+
+`upscale_frame_directory` 统计帧目录后调用 `decide_compute_route`。超过 300 帧默认返回退出码 2 并提示 `colab-pack`。显式 `--allow-over-300` 仍强制 `-t 256 -s 4`。本机先渲染到临时目录，检查数量与文件大小，再逐帧替换目标。
+
+### 4.3 Studio 接口
+
+`serve` 仅绑定 `127.0.0.1`。工程单放在 `--project-dir` 内。访问根路径取得单页和随机会话令牌，所有 API 都要求同一 `X-Flow-Token`。服务校验 Host 及存在的 Origin，不启用跨域访问。只按工程中的镜头号选取文件，拒绝工程外路径。写操作互斥，正文为不超过 8192 字节的 JSON 对象。工程单在外部被改动后必须重启服务以重新核对报价。
+
+| 方法和路径 | 请求与返回 |
+| --- | --- |
+| GET `/api/state` | 报价、各镜入箱状态、有效的质检报告 |
+| GET `/api/media?shot_id=…`、`/api/sheet?shot_id=…` | 对应 MP4 或接触表 JPEG |
+| POST `/api/approve` | 普通审批传 `{}`，超额须人工二次确认后传 `{"double_confirmed":true}`。校验并原子回写原工程单 |
+| POST `/api/watermark` | `shot_id` 和 `watermark_box_norm`，按 720p 检查坐标及有效环带后回写 |
+| POST `/api/qa` | `shot_id`，输出 frames、audio 两份报告和 `qa/<shot_id>_contact_sheet.jpg` |
+| POST `/api/preview`、`/api/assemble`、`/api/export-draft` | 传 `{}`，编译时间线后分别返回 `output/preview.mp4`、`output/master_<target_resolution>.mp4`（默认 `4k`，预览固定 `720p`、最长 2 秒）、`jianying_draft/` 的路径 |
+| GET `/api/preview` | 读取已生成的预览视频 |
+
+### 4.4 动效包渲染
+
+只加载两个包内的本地 index.html。优先使用 `FLOW_BROWSER_BIN`，其次本机 Edge/Chrome。通过临时独立配置目录和回环随机调试端口启动浏览器。标准库 WebSocket 封装为 `Transport.call(method, params) -> dict`。实测 Edge 支持 `Target.createTarget`、`Target.attachToTarget`、`Page.navigate`、`Emulation.setDeviceMetricsOverride`、`Runtime.evaluate` 与 `Page.captureScreenshot`。渲染前检查包名与画幅并等待字体就绪，逐帧核对 `__seekFrame` 返回的帧号、帧率及 PNG 尺寸。输出五位编号的 PNG，或向 FFmpeg 的 `image2pipe` 写入 PNG 流编码 50/60 fps MP4。

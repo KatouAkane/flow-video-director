@@ -4,10 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pack 01 · Obsidian Macro Fluid TVC</title>
+  <link rel="icon" href="data:,">
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body data-aspect="9:16" data-render="0" data-guide="1">
   <main class="studio-shell">
+    <div class="viewfinder">
     <div id="stage" class="stage" aria-label="Obsidian Macro Fluid Motion Stage">
       <!-- Matte Obsidian Backdrop & Rim Glows -->
       <div class="bg-base"></div>
@@ -129,27 +131,67 @@
       <div class="stage-vignette"></div>
     </div>
 
-    <!-- Interactive Studio Preview Dock (Hidden when render=1) -->
-    <aside class="preview-dock" id="preview-dock" aria-label="Timeline Preview Controls">
-      <div class="dock-row">
-        <button type="button" id="btn-play" class="dock-btn dock-btn-primary">▶ 预览</button>
-        <input type="range" id="frame-slider" min="0" max="400" value="0" step="1" aria-label="Frame Scrubber">
-        <code id="dock-readout" class="dock-readout">F 000/400 · 0.00s · hook_title</code>
-      </div>
-      <div class="dock-row dock-row-secondary">
-        <div class="dock-group">
-          <button type="button" class="dock-pill" data-scene-frame="45">1. Hook Title</button>
-          <button type="button" class="dock-pill" data-scene-frame="185">2. Macro Sweep</button>
-          <button type="button" class="dock-pill" data-scene-frame="330">3. KV Lockup</button>
+    </div>
+
+    <aside class="preview-dock" id="preview-dock" aria-label="逐帧预览">
+      <div class="dock-row transport">
+        <div class="deck">
+          <button id="step-back" title="上一帧 (←)" aria-label="上一帧">
+            <svg viewBox="0 0 24 24"><path d="M6 5v14M18 5 9 12l9 7z"/></svg>
+          </button>
+          <button id="btn-play" title="播放或暂停 (Space)" aria-pressed="false" aria-label="播放或暂停">
+            <svg viewBox="0 0 24 24"><path class="play" d="m6 4 14 8-14 8z"/><path class="pause" d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>
+          </button>
+          <button id="step-next" title="下一帧 (→)" aria-label="下一帧">
+            <svg viewBox="0 0 24 24"><path d="M18 5v14M6 5l9 7-9 7z"/></svg>
+          </button>
         </div>
-        <div class="dock-group">
-          <button type="button" class="dock-pill" data-aspect-btn="9:16">9:16</button>
-          <button type="button" class="dock-pill" data-aspect-btn="16:9">16:9</button>
-          <button type="button" class="dock-pill" data-aspect-btn="1:1">1:1</button>
-          <button type="button" class="dock-pill" id="btn-guide">26% 安全线</button>
-          <button type="button" class="dock-pill" id="btn-render">纯净渲染态</button>
+        <div class="scrub">
+          <div id="scenes" aria-label="场景切点"></div>
+          <input type="range" id="frame-slider" min="0" value="0" step="1" aria-label="逐帧定位">
         </div>
+        <div class="counter"><strong id="dock-tc"></strong><code id="dock-readout"></code></div>
       </div>
+      <div class="dock-row tools">
+        <span class="slate">01 / MACRO TVC</span>
+        <div class="deck aspects">
+          <button data-aspect-btn="16:9">16:9</button>
+          <button data-aspect-btn="9:16">9:16</button>
+          <button data-aspect-btn="1:1">1:1</button>
+        </div>
+        <button id="btn-guide" aria-pressed="true">26% 安全线</button>
+        <button id="btn-render" title="按 Esc 返回精修台">
+          <svg viewBox="0 0 24 24"><path d="M3 9V4h6m6 0h6v5m0 6v5h-6m-6 0H3v-5"/></svg>
+          纯净预览 <kbd>Esc</kbd>
+        </button>
+        <button id="btn-edit" aria-controls="typography" aria-expanded="false">
+          <svg viewBox="0 0 24 24"><path d="M3 7h5m4 0h9M3 17h9m4 0h5"/><circle cx="10" cy="7" r="2"/><circle cx="14" cy="17" r="2"/></svg>
+          文案与色板
+          <svg class="caret" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></svg>
+        </button>
+      </div>
+      <section id="typography" inert aria-label="文案与色板精修">
+        <div>
+          <div class="fields">
+            <label>主标题<input data-key="headline" type="text"></label>
+            <label>副标题<input data-key="subline" type="text"></label>
+          </div>
+          <div class="fields">
+            <label>标题眉<input data-key="eyebrow" type="text"></label>
+            <label>定版标语<input data-key="kvTagline" type="text"></label>
+            <label>定版角标<input data-key="kvBadge" type="text"></label>
+          </div>
+          <div class="palette">
+            <div class="ink" data-color="accentHex">主色</div>
+
+            <button id="btn-copy">
+              <svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M4 16V5a2 2 0 0 1 2-2h10"/></svg>
+              <span aria-live="polite">复制 Typography JSON</span>
+            </button>
+          </div>
+          <textarea aria-label="手动复制 Typography JSON" id="copy-source" readonly hidden></textarea>
+        </div>
+      </section>
     </aside>
   </main>
 

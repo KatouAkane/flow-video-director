@@ -278,14 +278,7 @@
     els.kvSheen.style.opacity = (kvSheenT > 0 && kvSheenT < 1 ? Math.sin(kvSheenT * Math.PI) * 0.75 : 0).toFixed(4);
 
     // Update Preview Dock
-    if (els.slider) {
-      els.slider.max = String(totalFrames);
-      els.slider.value = String(clampedFrame);
-    }
-    if (els.readout) {
-      els.readout.textContent = "F " + String(clampedFrame).padStart(3, "0") + "/" + totalFrames +
-        " · " + t.toFixed(2) + "s · " + sceneId;
-    }
+    updateDeck(clampedFrame, totalFrames, safeFps, sceneId);
 
     return {
       frame: clampedFrame,
@@ -303,14 +296,14 @@
       cancelAnimationFrame(state.rafId);
       state.rafId = 0;
     }
-    if (els.btnPlay) els.btnPlay.textContent = "▶ 预览";
+    els.btnPlay.setAttribute("aria-pressed", "false");
   }
 
   function tickPlay(nowMs) {
     if (!state.playing) return;
     var elapsedSec = (nowMs - state.playStartMs) / 1000;
     var totalFrames = Math.round(DURATION_SEC * state.fps);
-    var nextFrame = Math.floor(state.playStartFrame + elapsedSec * state.fps) % (totalFrames + 1);
+    var nextFrame = Math.floor(state.playStartFrame + elapsedSec * state.fps) % totalFrames;
     renderAt(nextFrame, state.fps);
     state.rafId = requestAnimationFrame(tickPlay);
   }
@@ -334,6 +327,7 @@
         config.aspectRatio = "9:16";
       }
       applyConfigToDom();
+      syncFields();
       renderAt(state.frame, state.fps);
     }
     return Object.assign({}, config);
@@ -359,53 +353,142 @@
     };
   };
 
-  // Preview Controls Wiring
-  if (els.btnPlay) {
-    els.btnPlay.addEventListener("click", function () {
-      if (state.playing) {
-        stopPlayback();
-      } else {
-        state.playing = true;
-        state.playStartMs = performance.now();
-        state.playStartFrame = state.frame >= Math.round(DURATION_SEC * state.fps) ? 0 : state.frame;
-        els.btnPlay.textContent = "⏸ 暂停";
-        state.rafId = requestAnimationFrame(tickPlay);
-      }
-    });
-  }
-
-  if (els.slider) {
-    els.slider.addEventListener("input", function () {
-      window.__seekFrame(Number(els.slider.value), state.fps);
-    });
-  }
-
-  document.querySelectorAll("[data-scene-frame]").forEach(function (btn) {
-    btn.addEventListener("click", function () {
-      window.__seekFrame(Number(btn.getAttribute("data-scene-frame")), DEFAULT_FPS);
-    });
+  // Frame-accurate preview. Scene boundaries follow the current frame rate.
+  const byId = id => document.getElementById(id);
+  const step = delta => window.__seekFrame(clamp(state.frame + delta, 0, Math.round(DURATION_SEC * state.fps) - 1));
+  const sceneButtons = SCENES.map((scene, index) => {
+    const button = document.createElement("button");
+    const label = document.createElement("span");
+    label.textContent = pad2(index + 1) + "  " + scene.label;
+    button.append(label);
+    button.style.width = ((scene.endSec - scene.startSec) / DURATION_SEC * 100) + "%";
+    button.title = scene.label + " · " + scene.startSec.toFixed(2) + "s";
+    button.onclick = () => window.__seekFrame(Math.round(scene.startSec * state.fps));
+    byId("scenes").append(button);
+    return button;
   });
 
-  document.querySelectorAll("[data-aspect-btn]").forEach(function (btn) {
-    btn.addEventListener("click", function () {
-      window.__configure({ aspectRatio: btn.getAttribute("data-aspect-btn") });
-    });
-  });
+  function updateDeck(frame, total, fps, scene) {
+    els.slider.max = total - 1;
+    els.slider.value = frame;
+    els.slider.style.setProperty("--progress", (100 * frame / total) + "%");
+    const seconds = Math.floor(frame / fps);
+    byId("dock-tc").textContent = "00:" + pad2(seconds / 60) + ":" + pad2(seconds % 60) + ":" + pad2(frame % fps);
+    els.readout.textContent = String(frame).padStart(3, "0") + "/" + total + " · " + fps + " FPS";
+    sceneButtons.forEach((btn, index) => btn.classList.toggle("is-active", scene === SCENES[index].id));
+  }
 
+  els.slider.oninput = () => window.__seekFrame(Number(els.slider.value));
+  byId("step-back").onclick = () => step(-1);
+  byId("step-next").onclick = () => step(1);
+  els.btnPlay.onclick = () => {
+    if (state.playing) return stopPlayback();
+    state.playing = true;
+    state.playStartMs = performance.now();
+    state.playStartFrame = state.frame >= Math.round(DURATION_SEC * state.fps) - 1 ? 0 : state.frame;
+    els.btnPlay.setAttribute("aria-pressed", "true");
+    state.rafId = requestAnimationFrame(tickPlay);
+  };
+  document.querySelectorAll("[data-aspect-btn]").forEach(btn => {
+    btn.onclick = () => window.__configure({ aspectRatio: btn.dataset.aspectBtn });
+  });
   if (els.btnGuide) {
     els.btnGuide.classList.add("is-active");
-    els.btnGuide.addEventListener("click", function () {
-      var next = els.body.dataset.guide === "1" ? "0" : "1";
-      els.body.dataset.guide = next;
-      els.btnGuide.classList.toggle("is-active", next === "1");
-    });
+    els.btnGuide.onclick = () => {
+      els.body.dataset.guide = els.body.dataset.guide === "1" ? "0" : "1";
+      const visible = els.body.dataset.guide === "1";
+      els.btnGuide.classList.toggle("is-active", visible);
+      els.btnGuide.setAttribute("aria-pressed", String(visible));
+    };
   }
+  els.btnRender.onclick = () => window.__setRenderMode(true);
+  const drawer = byId("typography");
+  const edit = byId("btn-edit");
+  edit.onclick = () => {
+    const open = drawer.classList.toggle("is-open");
+    edit.setAttribute("aria-expanded", String(open));
+    drawer.inert = !open;
+    if (open) syncFields();
+  };
+  document.addEventListener("keydown", event => {
+    if (event.code === "Escape") {
+      if (state.renderMode) window.__setRenderMode(false);
+      else if (!drawer.inert) { edit.click(); edit.focus(); }
+      return;
+    }
+    if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing ||
+        event.target.matches("input[type=text],textarea")) return;
+    if (event.code === "Space") {
+      event.preventDefault();
+      if (!event.repeat) els.btnPlay.click();
+    } else if (event.code === "ArrowLeft" || event.code === "ArrowRight") {
+      event.preventDefault();
+      step(event.code === "ArrowLeft" ? -1 : 1);
+    }
+  });
 
-  if (els.btnRender) {
-    els.btnRender.addEventListener("click", function () {
-      window.__setRenderMode(!state.renderMode);
+  // Only validated colours enter the CSS custom properties.
+  const presets = ["#F59E0B", "#38BDF8", "#10B981", "#FB7185", "#F4F4F5"];
+  document.querySelectorAll("[data-color]").forEach(group => {
+    const key = group.dataset.color;
+    const field = document.createElement("input");
+    field.type = "text";
+    field.pattern = "#[0-9A-Fa-f]{6}";
+    field.required = true;
+    field.dataset.key = key;
+    field.spellcheck = false;
+    field.title = group.textContent + " · #RRGGBB";
+    field.setAttribute("aria-label", field.title);
+    presets.forEach(hex => {
+      const chip = document.createElement("button");
+      chip.style.backgroundColor = hex;
+      chip.title = hex;
+      chip.setAttribute("aria-label", group.textContent + " " + hex);
+      chip.onclick = () => window.__configure({ [key]: hex });
+      group.append(chip);
+    });
+    group.append(field);
+  });
+  const fields = document.querySelectorAll("[data-key]");
+  function syncFields() {
+    fields.forEach(field => {
+      const key = field.dataset.key;
+      let value = config[key];
+      if (key.endsWith("Hex")) {
+        if (value.length === 4) value = "#" + value.slice(1).split("").map(c => c + c).join("");
+        field.parentElement.querySelectorAll("button").forEach(chip => {
+          chip.setAttribute("aria-pressed", String(chip.title === value));
+        });
+      }
+      if (field !== document.activeElement) field.value = value;
     });
   }
+  fields.forEach(field => {
+    field.oninput = () => {
+      if (field.validity.valid) window.__configure({ [field.dataset.key]: field.value });
+    };
+    field.onblur = syncFields;
+  });
+
+  const copyButton = byId("btn-copy");
+  const copyLabel = copyButton.querySelector("span");
+  const copySource = byId("copy-source");
+  let resetCopy;
+  copyButton.onclick = async () => {
+    const json = JSON.stringify(window.__configure(), null, 2);
+    copySource.hidden = true;
+    try {
+      await navigator.clipboard.writeText(json);
+      copyLabel.textContent = "已复制配置";
+    } catch {
+      copySource.hidden = false;
+      copySource.value = json;
+      copySource.select();
+      copyLabel.textContent = "已选中，请按 Ctrl+C";
+    }
+    clearTimeout(resetCopy);
+    resetCopy = setTimeout(() => { copyLabel.textContent = "复制 Typography JSON"; }, 2200);
+  };
 
   // URL Query Bootstrap (?aspect=9:16&render=1&frame=45&fps=50)
   var params = new URLSearchParams(window.location.search);
@@ -415,6 +498,7 @@
   if (params.get("subline")) urlCfg.subline = params.get("subline");
   if (params.get("accent")) urlCfg.accentHex = params.get("accent");
   applyConfigToDom();
+  syncFields();
   if (Object.keys(urlCfg).length) window.__configure(urlCfg);
   if (params.get("render") === "1") window.__setRenderMode(true);
   var initFps = resolveFps(params.has("fps") ? params.get("fps") : undefined, false);

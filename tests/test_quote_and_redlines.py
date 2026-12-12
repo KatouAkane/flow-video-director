@@ -420,7 +420,7 @@ class QuoteTests(unittest.TestCase):
         self.assertEqual(schema["properties"]["quote_budget"]["properties"]["double_confirmed"]["type"], "boolean")
         self.assertEqual(
             schema["properties"]["shots"]["items"]["properties"]["image_model"]["enum"],
-            ["local", "nano_banana_2"],
+            ["local", "nano_banana_2", "nano_banana_3"],
         )
         card_rule = next(
             rule for rule in schema["properties"]["shots"]["items"]["allOf"]

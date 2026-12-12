@@ -444,7 +444,7 @@ class HardwareTests(unittest.TestCase):
                 )
                 ff_res = subprocess.run(
                     [ffmpeg, "-v", "error", "-f", "concat", "-safe", "0", "-i", str(p_manifest), "-f", "null", "-"],
-                    capture_output=True, text=True,
+                    capture_output=True, text=True, encoding="utf-8",
                 )
                 if expected_ok:
                     self.assertEqual(len(fa.validate_ffconcat_manifest(p_manifest)), 2, f"Python should accept {label}={dur_val!r}")

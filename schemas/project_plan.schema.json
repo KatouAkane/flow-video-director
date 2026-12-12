@@ -88,7 +88,7 @@
           "candidates_multiplier": { "type": "integer", "enum": [1, 2, 3, 4], "default": 1 },
           "image_model": {
             "type": "string",
-            "enum": ["local", "nano_banana_2"],
+            "enum": ["local", "nano_banana_2", "nano_banana_3"],
             "default": "local"
           },
           "texture_class": {
