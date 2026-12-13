@@ -11,4 +11,7 @@
 - [x] **`R1~R6`｜全仓红队审计与 `sync-plugin.ps1` Tier-1/Tier-2 事务恢复加固 + `55/55` 回归单测 + `v0.1.0` 封版** — *独立只读验收 `PASS`*（2026-12-08）
 - [x] **`v0.1.5`（`V015-REWORK`）｜全栈升级：本地 `studio_server`（同源 Token 鉴权 + Windows 早退请求体安全排空 + 在线 Gate 2 质检灯箱）、双主题精密光学 NLE 导演台（按镜头类型门控水印 HUD + WCAG AA `>=5.77:1`）、无头浏览器 `pack_renderer`、`pack_01/02` 三画幅（`16:9`/`9:16`/`1:1`）逐帧精修台与卖点矩阵抽屉 + `87/87` 单测** — *Codex `GPT-6.2 Sol` 修复 + `Carbon High` 双轨复审 `PASS`*（2026-12-12）
 - [x] **`v0.1.6`（`V016-TIER3-HOTSYNC`）｜`sync-plugin.ps1` Tier-3 叶子文件级事务热同步与五阶段崩溃恢复（支持 Antigravity 运行期递归持有 `skills/` 目录句柄下零停机原子热更新）+ `93/93` 单测** — *Codex `GPT-6.2 Astra` 构建 + `Carbon High` 盲审 `PASS` 并实机热部署*（2026-12-13）
-- [ ] **`v0.2`（后续规划）｜`narrative_cut`（跨镜头几何锁弧顶）+ `colab_3d_v2v`（Colab 无头 Blender / 3DGS → Flow V2V）**
+- [x] **`V020-PLAN`｜`v0.2.0` 全分支 `/grill-me` 架构收敛与三波次施工宪章冻结（`docs/V020_MASTER_PLAN.md`）**（2026-12-13）
+- [ ] **`V020-W1`｜Schema `v0.2` + 时空双锁 `narrative_lock.py` + 叙事连戏/J-L Cut/外挂字幕 + Studio `work/processed` 非破坏异步后端**
+- [ ] **`V020-W2`｜Studio 洋葱皮靶心 HUD + 非破坏后期交互台 + `pack_03_narrative_cinema` 三画幅电影动效包**
+- [ ] **`V020-W3`｜`colab_3d_v2v` 声明式 3D 运镜 + 2TB Drive 双模云端 ComfyUI + `127.0.0.1:8188` 透明代理桥 + `R7` 终审封版 `v0.2.0`**
