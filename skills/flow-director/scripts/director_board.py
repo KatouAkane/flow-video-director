@@ -131,7 +131,8 @@ def card(plan, shot, i, base, studio):
     sid, kind = esc(shot["shot_id"]), shot["kind"]
     is_flow = kind.startswith("flow_")
     if is_flow or shot.get("prompt_5block"):
-        blocks = gate.prompt_blocks(shot, plan["mode"])
+        target = plan.get("narrative_arc_lock", {}).get("target_anchor_norm", (.5, .382))
+        blocks = gate.prompt_blocks(shot, plan["mode"], target)
     else:
         typo = shot.get("typography", {})
         blocks = [("Shot Type", f"{kind} · Static 4K / Code Motion Card — do NOT send to video model"),

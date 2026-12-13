@@ -7,16 +7,21 @@ import shutil
 import subprocess
 import tempfile
 import uuid
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+
+import numpy as np
+from PIL import Image, ImageOps
 
 if __package__:
+    from . import narrative_lock
     from .audio_sync import load_beat_grid, snap_cuts_to_beats
     from .colab_burst import decide_compute_route
-    from .quote_gate import atomic_write_text, output_path, validate_project_plan
+    from .quote_gate import atomic_write_text, output_path, resolve_bunko_visual_dna, validate_project_plan
 else:
+    import narrative_lock
     from audio_sync import load_beat_grid, snap_cuts_to_beats
     from colab_burst import decide_compute_route
-    from quote_gate import atomic_write_text, output_path, validate_project_plan
+    from quote_gate import atomic_write_text, output_path, resolve_bunko_visual_dna, validate_project_plan
 
 RESOLUTION_TABLE = {
     "720p": {"16:9": (1280, 720), "9:16": (720, 1280), "1:1": (720, 720)},
@@ -309,10 +314,62 @@ VIDEOS = (".mp4", ".mov", ".mkv", ".webm", ".avi")
 
 
 def _within(root, path):
+    _local_name(path)
     resolved = output_path(path)
     if not resolved.is_relative_to(root):
         raise ValueError(f"Path leaves project directory: {path}")
     return resolved
+
+
+def _local_name(value):
+    raw = str(value).replace("\\", "/")
+    win = PureWindowsPath(raw)
+    if (raw.startswith("//") or (win.drive and not re.match(r"^[a-zA-Z]:/", raw))
+            or ":" in raw[len(win.drive):] or "\x00" in raw
+            or any(PureWindowsPath(p).is_reserved() or p.rstrip(" .").upper() in ("CONIN$", "CONOUT$")
+                   for p in raw.split("/"))):
+        raise ValueError(f"Invalid local input: {value}")
+    return Path(raw)
+
+
+def readonly_input(root, value, declared=(), *, require_external=True):
+    """Only exact plan declarations may cross the project boundary. Never follow redirects."""
+    candidate = root / _local_name(value)
+    path = Path(os.path.abspath(candidate))
+    external = not path.is_relative_to(root)
+    if external and not any(p and path == Path(os.path.abspath(root / _local_name(p))) for p in declared):
+        raise ValueError(f"Path leaves project directory: {value}")
+    for part in (*reversed(path.parents), path):
+        if part.is_symlink() or part.is_junction():
+            raise ValueError(f"Redirected input: {part}")
+    resolved = _local_name(path.resolve())
+    if resolved != path or (external and require_external and not path.is_file()):
+        raise ValueError(f"Path leaves project directory without a regular declared file: {value}")
+    return path
+
+
+def _bind_references(root, plan, clips, sandbox):
+    # Only record the name from DNA. It does not authorize opening an undeclared asset.
+    def image_name(parent, ref):
+        return Path(os.path.abspath(parent / _local_name(ref)))
+
+    links = plan.get("ecosystem_links", {})
+    dna = links.get("bunko_visual_dna_json")
+    for index, (clip, shot) in enumerate(zip(clips, plan["shots"])):
+        for key in ("clean_base_image", "start_ref_image", "end_ref_image"):
+            value = shot.get(key)
+            if value:
+                path = readonly_input(root, value, [value]) if sandbox else (root / value).resolve()
+                clip[key] = str(path)
+        if shot.get("relay_from_prev_tail") and not shot.get("start_ref_image"):
+            previous = clips[index-1]["shot_id"]
+            relay = _within(root, root / "work" / "relays" / f"{previous}_tail.png")
+            if relay.is_file():
+                clip["start_ref_image"] = str(relay)
+        character = shot.get("character_id") or links.get("bunko_character_id")
+        if dna and character:
+            path = readonly_input(root, dna, [dna]) if sandbox else root / dna
+            clip.update(resolve_bunko_visual_dna(path, character, reference_resolver=image_name))
 
 
 def _qa_report(root, shot_id, kind, media):
@@ -333,7 +390,7 @@ def _seconds(value):
     return round(value, 6)
 
 
-def _resolve_clip(root, shot):
+def select_media(root, shot):
     sid = shot["shot_id"]
     for ext in VIDEOS + STILLS:
         media = _within(root, root / "inbox" / f"{sid}{ext}")
@@ -342,16 +399,30 @@ def _resolve_clip(root, shot):
     else:
         raise FileNotFoundError(f"Missing media for inbox/{sid}")
 
-    # Never extend a clip beyond its verified interval to hit a beat.
+    processed = _within(root, root / "work" / "processed" / f"{sid}.mp4")
+    fresh = processed.is_file() and processed.stat().st_mtime_ns >= media.stat().st_mtime_ns
+    return media, processed if fresh else media
+
+
+def _resolve_clip(root, shot):
+    sid = shot["shot_id"]
+    raw, media = select_media(root, shot)
+    # QA is tied to the inbox take, not the time at which its patch was published.
     start, limit = 0., math.inf
-    frames = _qa_report(root, sid, "frames", media)
+    frames = _qa_report(root, sid, "frames", raw)
+    if media != raw:
+        timing = _within(root, media.with_suffix(".timing.json"))
+        if timing.is_file():
+            meta = json.loads(timing.read_text(encoding="utf-8"))
+            if meta["mtime_ns"] == media.stat().st_mtime_ns:
+                frames = meta
     if frames is not None:
         start = _seconds(frames.get("trim_start_sec"))
         limit = round(_seconds(frames.get("trim_end_sec")) - start, 6)
         if limit <= 0:
             raise ValueError(f"Empty QA window for {sid}")
     still = media.suffix.lower() in STILLS
-    audio = _qa_report(root, sid, "audio", media) or {}
+    audio = _qa_report(root, sid, "audio", raw) or {}
     if any(type(audio[key]) is not bool for key in ("has_audio", "is_clean_asmr", "mute_original") if key in audio):
         raise ValueError(f"Invalid QA audio flags for {sid}")
     has_audio = not still and audio.get("has_audio", True)
@@ -362,13 +433,18 @@ def _resolve_clip(root, shot):
                 has_audio=has_audio, is_clean_asmr=clean, mute_original=mute)
     if has_audio and not mute:
         clip["asmr_path"] = str(media)
+    if media != raw:
+        clip.update(processed=True, raw_inbox_path=str(raw))
+    if shot.get("audio_lead_sec"):
+        clip["audio_lead_sec"] = shot["audio_lead_sec"]
     return clip, limit
 
 
 def _timeline_music(root, links, bgm_project, wav_path, duration, sandbox):
     def resolve(path):
-        path = root / path
-        return _within(root, path) if sandbox else path.resolve()
+        if sandbox:
+            return readonly_input(root, path, (links.get("muse_wish_project_json"), links.get("external_bgm_path")))
+        return (root / path).resolve()
 
     if not (bgm_project or wav_path):
         bgm_project = links.get("muse_wish_project_json")
@@ -379,7 +455,16 @@ def _timeline_music(root, links, bgm_project, wav_path, duration, sandbox):
             wav_path = external
     if not (bgm_project or wav_path):
         return [], None
-    grid = load_beat_grid(resolve(bgm_project) if bgm_project else None,
+    project = resolve(bgm_project) if bgm_project else None
+    if sandbox and project:
+        # audio_sync resolves candidates before selecting a file. Check them before that lookup.
+        data = json.loads(project.read_text(encoding="utf-8"))
+        for group in (data, data.get("exports"), data.get("artifacts")):
+            if isinstance(group, dict):
+                for key in ("audio_path", "audio_export_path", "wav", "export_master_wav", "master_wav", "master_whitebox_wav"):
+                    if isinstance(group.get(key), str) and group[key]:
+                        resolve(project.parent / _local_name(group[key]))
+    grid = load_beat_grid(project,
                           resolve(wav_path) if wav_path else None, duration)
     audio = grid["audio_path"] or links.get("external_bgm_path")
     return grid["beat_times_sec"], str(resolve(audio)) if audio else None
@@ -427,6 +512,71 @@ def _write_manifest(path, clips):
         staged.unlink(missing_ok=True)
 
 
+def _arc_filter(transform, width, height):
+    if not transform or transform["zoom"] <= 1.0001:
+        return ""
+    t = transform
+    if (width, height) != (t["crop_w"], t["crop_h"]):
+        t = narrative_lock.compute_arc_lock_transform(t["source_anchor_norm"], t["target_anchor_norm"],
+                                                      t["zoom"], width, height)
+    return (f",scale={t['scaled_w']}:{t['scaled_h']}:flags=lanczos,"
+            f"crop={width}:{height}:{t['crop_x']}:{t['crop_y']}:exact=1,setsar=1")
+
+
+def _sample_frames(path, fps, first, stop, size, transform=None):
+    w, h = size
+    if Path(path).suffix.lower() in STILLS:
+        with Image.open(path) as image:
+            frame = ImageOps.pad(image.convert("RGB"), size)
+            if transform:
+                t = narrative_lock.compute_arc_lock_transform(transform["source_anchor_norm"],
+                    transform["target_anchor_norm"], transform["zoom"], w, h)
+                x, y = t["crop_x"], t["crop_y"]
+                frame = frame.resize((t["scaled_w"], t["scaled_h"])).crop((x, y, x+w, y+h))
+            return [np.asarray(frame)] * (stop-first)
+    filters = (f"fps={fps},scale={w}:{h}:force_original_aspect_ratio=decrease,"
+               f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2" + _arc_filter(transform, w, h))
+    cmd = [resolve_tool("ffmpeg"), "-v", "error", "-nostdin", "-protocol_whitelist", "file",
+           "-ss", f"{first/fps:.8f}", "-i", str(path), "-frames:v", str(stop-first),
+           "-vf", filters, "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"]
+    data = subprocess.run(cmd, stdout=subprocess.PIPE, check=True).stdout
+    return np.frombuffer(data, np.uint8).reshape(-1, h, w, 3)
+
+
+def detect_media_anchor(path, fps, size, start=0., duration=0.):
+    samples = []
+    for index in sorted({round(start*fps), round((start + duration/2)*fps)}):
+        frames = _sample_frames(path, fps, index, index+1, size)
+        if len(frames):
+            samples.append(narrative_lock.detect_arc_anchor(frames[0]))
+    if not samples:
+        raise ValueError(f"No anchor frames: {path}")
+    return np.mean(samples, axis=0).tolist()
+
+
+def _lock_timeline(plan, clips, limits, max_shift):
+    config = plan.get("narrative_arc_lock", {})
+    target = config.get("target_anchor_norm", narrative_lock.TARGET)
+    fps = plan["fps"]
+    size = RESOLUTION_TABLE["720p"][plan["aspect_ratio"]]
+    for shot, clip, limit in zip(plan["shots"], clips, limits):
+        start = clip["source_start_sec"]
+        anchor = shot.get("arc_anchor_norm") or detect_media_anchor(
+            clip["path"], fps, size, start, clip["duration_sec"])
+        clip["arc_transform"] = narrative_lock.compute_arc_lock_transform(
+            anchor, target, config.get("max_zoom", 1.14), *size)
+        if len(anchor) == 3:
+            clip["radius_norm"] = anchor[2]
+        clip["trim_start_sec"] = start
+        clip["trim_end_sec"] = round(start+limit, 6) if math.isfinite(limit) else clip["source_end_sec"]
+
+    def read(clip, first, stop):
+        return _sample_frames(clip["path"], fps, first, stop, tuple(n//4 for n in size), clip["arc_transform"])
+
+    narrative_lock.optimize_narrative_cut_points(clips, read, fps, max_shift, target,
+                                                 config.get("match_cut_weight", .6))
+
+
 def compile_project_timeline(plan, project_dir, out_dir=None, *, beat_times=None,
                              bgm_project=None, wav_path=None, max_shift_sec=.18, sandbox=False):
     """Compile the inbox in plan order. Absent audio QA never authorizes original sound."""
@@ -437,15 +587,22 @@ def compile_project_timeline(plan, project_dir, out_dir=None, *, beat_times=None
     dest = _within(root, root / "work") if out_dir is None else output_path(out_dir)
     if sandbox:
         dest = _within(root, dest)
+        links = plan.get("ecosystem_links", {})
+        for key in ("external_bgm_path", "muse_wish_project_json", "bunko_visual_dna_json"):
+            if links.get(key):
+                readonly_input(root, links[key], [links[key]])
     manifest = _within(dest, dest / "timeline.ffconcat")
     clips_path = _within(dest, dest / "clips.json")
     clips, limits = zip(*(_resolve_clip(root, shot) for shot in plan["shots"]))
     clips = list(clips)
+    _bind_references(root, plan, clips, sandbox)
     duration = sum(clip["duration_sec"] for clip in clips)
     grid, audio = _timeline_music(root, plan.get("ecosystem_links", {}), bgm_project, wav_path, duration, sandbox)
     if audio and Path(audio).suffix.lower() not in (".wav", ".mp3", ".m4a", ".aac", ".flac"):
         raise ValueError(f"Invalid BGM path: {audio}")
     duration = _apply_beats(clips, limits, grid if beat_times is None else beat_times, max_shift_sec)
+    if plan["mode"] == "narrative_cut" and plan.get("narrative_arc_lock", {}).get("enabled", True):
+        _lock_timeline(plan, clips, limits, max_shift_sec)
     _write_manifest(manifest, clips)
     atomic_write_text(clips_path, json.dumps(clips, ensure_ascii=False, indent=2))
     return dict(manifest_path=str(manifest), clips_path=str(clips_path), clips=clips,
@@ -481,6 +638,35 @@ def upscale_frame_directory(frames_dir, out_dir, mode="tvc_trailer", allow_over_
     return dict(total_frames=total, target="local_5070", recommended_target=route["target"], out_dir=str(dest))
 
 
+def _audio_range(clip, start, duration, lead, total):
+    shifted = start + lead
+    skip = max(0, -shifted)
+    source = clip.get("source_start_sec", 0) + skip
+    available = clip.get("trim_end_sec", clip.get("source_end_sec", source+duration)) - source
+    return max(0, shifted), source, min(duration-skip, total-max(0, shifted), available)
+
+
+def _timestamp(seconds):
+    hours, rest = divmod(round(seconds*1000), 3600000)
+    minutes, rest = divmod(rest, 60000)
+    seconds, millis = divmod(rest, 1000)
+    return f"{hours:02}:{minutes:02}:{seconds:02},{millis:03}"
+
+
+def export_srt_subtitles(plan, resolved_clips, out_srt):
+    shots = {s["shot_id"]: s for s in plan["shots"]}
+    entries = []
+    end = 0.
+    for clip in resolved_clips:
+        shot = shots[clip["shot_id"]]
+        start = clip.get("start_sec", end)
+        end = start + clip.get("duration_sec", shot["duration_sec"])
+        line = "\n".join(part.strip() for part in shot.get("subtitle_line", "").splitlines() if part.strip())
+        if line:
+            entries.append(f"{len(entries)+1}\n{_timestamp(start)} --> {_timestamp(end)}\n{line}\n\n")
+    return atomic_write_text(out_srt, "".join(entries)) if entries else None
+
+
 def assemble_timeline(plan, timeline, out_mp4, *, preview=False, prefer_nvenc=True):
     """Decode separately for frame-accurate inpoints, stills and heterogeneous audio."""
     dest = output_path(out_mp4)
@@ -491,6 +677,11 @@ def assemble_timeline(plan, timeline, out_mp4, *, preview=False, prefer_nvenc=Tr
     clips = [c for c in timeline["clips"] if c["start_sec"] < total]
     bgm = timeline.get("audio_path")
     sound = bool(bgm) or any(c.get("asmr_path") for c in clips)
+    leads = {shot["shot_id"]: shot.get("audio_lead_sec", 0.) for shot in plan["shots"]}
+    voices = [c for c in timeline["clips"] if c.get("asmr_path") and not c.get("mute_original")]
+    shifted = any(c.get("audio_lead_sec", leads[c["shot_id"]]) for c in voices)
+    sound = sound or shifted
+    concat_audio = sound and not shifted
     cmd = [resolve_tool("ffmpeg"), "-nostdin", "-v", "error", "-y"]
     filters, inputs = [], []
     for i, clip in enumerate(clips):
@@ -507,26 +698,48 @@ def assemble_timeline(plan, timeline, out_mp4, *, preview=False, prefer_nvenc=Tr
         if i == 0:
             codec = _encoder(cmd, prefer_nvenc, False)
         sharpen = ",cas=0.4" if preview else ""
+        arc = _arc_filter(clip.get("arc_transform"), width, height)
         filters.append(f"[{i}:v:0]setpts=PTS-STARTPTS,fps={fps},"
                        f"scale={width}:{height}:flags=lanczos:force_original_aspect_ratio=decrease,"
-                       f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p{sharpen},"
+                       f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1{arc},format=yuv420p{sharpen},"
                        f"tpad=stop_mode=clone:stop_duration={duration:.6f},trim=duration={duration:.6f}[v{i}]")
         inputs.append(f"[v{i}]")
-        if sound:
+        if concat_audio:
             audio = (f"[{i}:a:0]aformat=sample_rates=48000:channel_layouts=stereo,apad"
                      if clip.get("asmr_path") and not clip["mute_original"] else "anullsrc=r=48000:cl=stereo")
             filters.append(f"{audio},atrim=duration={duration:.6f},asetpts=PTS-STARTPTS[a{i}]")
             inputs.append(f"[a{i}]")
-    filters.append(f"{''.join(inputs)}concat=n={len(clips)}:v=1:a={int(sound)}[video]" + ("[orig]" if sound else ""))
+    filters.append(f"{''.join(inputs)}concat=n={len(clips)}:v=1:a={int(concat_audio)}[video]"
+                   + ("[orig]" if concat_audio else ""))
     if sound:
+        index = len(clips)
         mix = "[orig]"
+        if shifted:
+            filters.append(f"anullsrc=r=48000:cl=stereo,atrim=duration={total:.6f}[orig]")
+            for clip in voices:
+                lead = clip.get("audio_lead_sec", leads[clip["shot_id"]])
+                start, source, length = _audio_range(clip, clip["start_sec"], clip["duration_sec"], lead, total)
+                if length <= 0:
+                    continue
+                fade = min(.025, length/2)
+                cmd += ["-protocol_whitelist", "file", "-ss", f"{source:.6f}", "-t", f"{length:.6f}",
+                        "-i", clip["asmr_path"]]
+                filters.append(f"[{index}:a:0]aformat=sample_rates=48000:channel_layouts=stereo,"
+                               f"atrim=duration={length:.6f},asetpts=PTS-STARTPTS,afade=t=in:d={fade:.6f},"
+                               f"afade=t=out:st={length-fade:.6f}:d={fade:.6f},"
+                               f"adelay={round(start*48000)}S:all=1[voice{index}]")
+                mix += f"[voice{index}]"
+                index += 1
         if bgm:
             demuxer = {".wav": "wav", ".mp3": "mp3", ".m4a": "mov", ".aac": "aac", ".flac": "flac"}
             cmd += ["-protocol_whitelist", "file", "-f", demuxer[Path(bgm).suffix.lower()],
                     "-t", f"{total:.6f}", "-i", bgm]
-            filters.append(f"[{len(clips)}:a:0]aresample=48000,aloop=loop=-1:size={math.ceil(total*48000)},"
+            filters.append(f"[{index}:a:0]aresample=48000,aloop=loop=-1:size={math.ceil(total*48000)},"
                            f"atrim=duration={total:.6f}[bgm]")
-            mix += "[bgm]amix=inputs=2:duration=first:normalize=0,"
+            mix += "[bgm]"
+        count = 1 + index - len(clips) + int(bool(bgm))
+        if count > 1:
+            mix += f"amix=inputs={count}:duration=first:normalize=0,"
         filters.append(mix + "loudnorm=I=-14:TP=-1.5:LRA=11[audio]")
     cmd += ["-filter_complex", ";".join(filters), "-map", "[video]", "-c:v", codec, "-pix_fmt", "yuv420p", "-r", str(fps)]
     if sound:
@@ -535,6 +748,8 @@ def assemble_timeline(plan, timeline, out_mp4, *, preview=False, prefer_nvenc=Tr
     tmp = _within(dest.parent, dest.parent / f".fvd_tmp_{uuid.uuid4().hex}.mp4")
     try:
         subprocess.run([*cmd, "-t", f"{total:.6f}", str(tmp)], check=True)
+        if not preview:
+            export_srt_subtitles(plan, clips, _within(dest.parent, dest.with_suffix(".srt")))
         os.replace(tmp, _within(dest.parent, dest))
     finally:
         tmp.unlink(missing_ok=True)
@@ -580,6 +795,7 @@ def export_jianying_draft_minimal(plan, resolved_clips, out_draft_dir, *, audio_
         if sid not in planned_ids:
             raise ValueError(f"Unknown clip shot_id not in plan: {sid}")
         by_id[sid] = clip
+    total = sum(by_id.get(s["shot_id"], {}).get("duration_sec", s["duration_sec"]) for s in plan["shots"])
     time = 0
     for shot in plan["shots"]:
         sid = shot["shot_id"]
@@ -588,12 +804,26 @@ def export_jianying_draft_minimal(plan, resolved_clips, out_draft_dir, *, audio_
         clip = by_id[sid]
         duration = round(clip.get("duration_sec", shot["duration_sec"])*1_000_000)
         start = round(clip.get("source_start_sec", 0)*1_000_000)
-        visual_track = "video" if shot["kind"].startswith("flow_") else "card"
+        visual_track = "video" if shot["kind"].startswith("flow_") or shot["kind"] == "colab_3d_v2v_shot" else "card"
         add(visual_track, clip["path"], time, duration, start)
+        if transform := clip.get("arc_transform"):
+            zoom = transform["zoom"]
+            dx, dy = transform["jianying_transform_xy"]
+            tracks[visual_track]["segments"][-1]["clip"] = dict(scale=dict(x=zoom, y=zoom), transform=dict(x=dx, y=dy))
+        if line := "\n".join(part.strip() for part in shot.get("subtitle_line", "").splitlines() if part.strip()):
+            if "text" not in tracks:
+                tracks["text"] = dict(id=uid(), type="text", segments=[])
+                materials["texts"] = []
+            text_id = uid()
+            materials["texts"].append(dict(id=text_id, type="text", content=json.dumps({"text": line}, ensure_ascii=False)))
+            tracks["text"]["segments"].append(dict(id=uid(), material_id=text_id,
+                target_timerange=dict(start=time, duration=duration), source_timerange=dict(start=0, duration=duration)))
         if clip.get("mute_original") or clip.get("asmr_path"):
             tracks[visual_track]["segments"][-1]["volume"] = 0.0
         if clip.get("asmr_path") and clip.get("is_clean_asmr") is True and not clip.get("mute_original"):
-            add("asmr", clip["asmr_path"], time, duration, start)
+            offset, source, length = _audio_range(clip, time/1e6, duration/1e6, shot.get("audio_lead_sec", 0), total)
+            if round(length*1e6) > 0:
+                add("asmr", clip["asmr_path"], round(offset*1e6), round(length*1e6), round(source*1e6))
         time += duration
     bgm = audio_path or plan.get("ecosystem_links", {}).get("external_bgm_path")
     if bgm:
@@ -609,4 +839,5 @@ def export_jianying_draft_minimal(plan, resolved_clips, out_draft_dir, *, audio_
     dest.mkdir(parents=True, exist_ok=True)
     atomic_write_text(content_dest, json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     atomic_write_text(meta_dest, json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    export_srt_subtitles(plan, [by_id[s["shot_id"]] for s in plan["shots"]], _within(dest, dest / "subtitles.srt"))
     return dest

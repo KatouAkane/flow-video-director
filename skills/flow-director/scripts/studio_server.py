@@ -1,5 +1,6 @@
 """Local-only Studio. The browser selects actions and shot IDs, never filesystem paths."""
 import json
+import os
 import secrets
 import shutil
 import subprocess
@@ -8,8 +9,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import audio_sync, fast_assembler, frame_qa, quote_gate
+import numpy as np
+from PIL import Image
+
+from . import audio_sync, clean_patch, fast_assembler, frame_qa, narrative_lock, pack_renderer, quote_gate
 from .director_board import board_page
+
+POST_ACTIONS = ("clean-patch", "close-loop", "extract-tail", "arc-lock", "render-pack", "making-of")
+JOBS = POST_ACTIONS + ("qa", "preview", "assemble", "export-draft")
 
 
 def dump(path, value):
@@ -28,7 +35,59 @@ class Studio:
             raise ValueError("Studio requires a project JSON file")
         self.token = secrets.token_urlsafe(32)
         self.lock = threading.Lock()
+        self.job_guard = threading.Lock()
+        self.jobs = {}
         self.plan = self.read_plan()
+
+    def job(self, job_id=None):
+        with self.job_guard:
+            if job_id is not None and job_id not in self.jobs:
+                raise FileNotFoundError("Unknown job_id")
+            if not self.jobs:
+                return dict(job_id=None, action=None, status="idle", stage="idle",
+                            progress_pct=0, result=None, error=None)
+            return self.jobs[job_id or next(reversed(self.jobs))].copy()
+
+    def progress(self, stage, pct):
+        with self.job_guard:
+            if self.jobs:
+                job = self.jobs[next(reversed(self.jobs))]
+                if job["status"] == "running":
+                    job.update(stage=stage, progress_pct=pct)
+
+    def submit(self, data):
+        action = data.get("action")
+        if action not in JOBS:
+            raise ValueError("Unknown job action")
+        job_id = secrets.token_hex(12)
+        receipt = dict(job_id=job_id, status="running", action=action)
+        with self.job_guard:
+            if not self.lock.acquire(blocking=False):
+                return None
+            self.jobs[job_id] = dict(receipt, stage="queued", progress_pct=0, result=None, error=None)
+            try:
+                threading.Thread(target=self._worker, args=(job_id, action, data), daemon=True).start()
+            except RuntimeError:
+                self.jobs.pop(job_id)
+                self.lock.release()
+                raise
+            if len(self.jobs) > 32:
+                self.jobs.pop(next(iter(self.jobs)))
+        return receipt
+
+    def _worker(self, job_id, action, data):
+        outcome = dict(status="failed", stage="failed", error="Worker interrupted")
+        try:
+            self.progress(action, 10)
+            result = self.update(action, data)
+        except Exception as exc:
+            outcome["error"] = str(exc) or type(exc).__name__
+        else:
+            outcome = dict(status="succeeded", stage="done", progress_pct=100, result=result, error=None)
+        finally:
+            with self.job_guard:
+                self.jobs[job_id].update(outcome)
+                self.lock.release()
 
     def path(self, *parts):
         raw = self.root.joinpath(*parts)
@@ -45,6 +104,9 @@ class Studio:
         return plan
 
     def page(self):
+        for shot in self.plan["shots"]:
+            if ref := shot.get("clean_base_image"):
+                fast_assembler.readonly_input(self.root, ref, [ref], require_external=False)
         return board_page(self.plan, quote_gate.estimate_quote(self.plan), self.source, self.root, self.token)
 
     def shot(self, sid):
@@ -65,16 +127,20 @@ class Studio:
         for shot in self.plan["shots"]:
             sid = shot["shot_id"]
             media = self.media(sid)
-            item = dict(shot_id=sid, inbox=media.is_file())
+            processed = self.path("work", "processed", sid + ".mp4")
+            tail = self.path("work", "relays", sid + "_tail.png")
+            item = dict(shot_id=sid, inbox=media.is_file(), processed=False,
+                        relay_tail=tail.is_file(), arc_anchor_norm=shot.get("arc_anchor_norm"))
             if item["inbox"]:
                 f, a, sheet = self.reports(sid)
                 info = media.stat()
                 at = info.st_mtime_ns
+                item["processed"] = processed.is_file() and processed.stat().st_mtime_ns >= at
                 item["media_key"] = f"{at}:{info.st_size}"
                 if all(p.is_file() and p.stat().st_mtime_ns >= at for p in (f, a, sheet)):
                     item["qa"] = dict(frames=load(f), audio=load(a))
             shots.append(item)
-        return dict(shots=shots, quote=quote_gate.estimate_quote(self.plan))
+        return dict(shots=shots, quote=quote_gate.estimate_quote(self.plan), active_job=self.job())
 
     def audit(self, sid):
         shot = self.shot(sid)
@@ -92,11 +158,153 @@ class Studio:
         dump(a, audio)
         return dict(frames=frames, audio=audio)
 
+    def save_plan(self, plan):
+        errors = quote_gate.validate_project_plan(plan)
+        if errors:
+            raise ValueError("\n".join(errors))
+        if self.read_plan() != self.plan:
+            raise ValueError("工程单已被外部修改，请重启 Studio 后确认新报价")
+        dump(self.path(self.source), plan)
+        self.plan = plan
+
+    def reference(self, shot, key):
+        value = shot.get(key)
+        if not value:
+            raise ValueError(f"Missing {key}")
+        return fast_assembler.readonly_input(self.root, value, [value])
+
+    def process_video(self, action, shot):
+        sid = shot["shot_id"]
+        raw = self.media(sid)
+        stamp = raw.stat().st_mtime_ns
+        dest = self.path("work", "processed", sid + ".mp4")
+        fps = self.plan["fps"]
+        source = raw
+        if action == "close-loop" and dest.is_file() and dest.stat().st_mtime_ns >= stamp:
+            source = dest
+        self.progress("decode", 20)
+        frames = frame_qa.extract_video_frames_ffmpeg(source, fps)
+        if not frames:
+            raise ValueError("No video frames")
+        self.progress(action, 45)
+        audio_start = 0.
+        if action == "clean-patch":
+            with Image.open(self.reference(shot, "clean_base_image")) as image:
+                base = np.array(image.convert("RGB"))
+            box = shot["watermark_box_norm"]
+            for i, frame in enumerate(frames):
+                frames[i] = clean_patch.apply_clean_base_patch(frame, base, box)
+        else:
+            clip, _ = fast_assembler._resolve_clip(self.root, shot)
+            first = round(clip["source_start_sec"]*fps)
+            stop = first + round(clip["duration_sec"]*fps)
+            frames = frames[first:stop]
+            frames, report = frame_qa.make_seamless_loop_frames(
+                frames, fps, min_loop_sec=min(1.5, (len(frames)-.5)/fps))
+            audio_start = (first + report["start_frame"])/fps
+        self.progress("encode", 75)
+        h, w = frames[0].shape[:2]
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path(dest.parent, ".fvd_" + secrets.token_hex(12) + ".mp4")
+        cmd = [fast_assembler.resolve_tool("ffmpeg"), "-v", "error", "-nostdin", "-y",
+               "-f", "rawvideo", "-pix_fmt", "rgb24", "-video_size", f"{w}x{h}", "-framerate", str(fps),
+               "-i", "pipe:0", "-protocol_whitelist", "file", "-f", "mov", "-ss", str(audio_start),
+               "-i", str(source), "-map", "0:v:0", "-map", "1:a?", "-t", str(len(frames)/fps),
+               "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(tmp)]
+        try:
+            with subprocess.Popen(cmd, stdin=subprocess.PIPE) as proc:
+                with proc.stdin:
+                    for frame in frames:
+                        proc.stdin.write(frame.tobytes())
+                if proc.wait():
+                    raise subprocess.CalledProcessError(proc.returncode, cmd)
+            if raw.stat().st_mtime_ns != stamp:
+                raise ValueError("Inbox media changed while processing")
+            if action == "close-loop":
+                dump(self.path(dest.with_suffix(".timing.json")), dict(
+                    mtime_ns=tmp.stat().st_mtime_ns, trim_start_sec=0., trim_end_sec=len(frames)/fps))
+            os.replace(tmp, self.path(dest))
+        finally:
+            tmp.unlink(missing_ok=True)
+        return dict(path=str(dest), frames=len(frames))
+
+    def making_of(self, data):
+        sid = data.get("reference_shot_id") or data.get("shot_id") or self.plan["shots"][0]["shot_id"]
+        shot = self.shot(sid)
+        before = self.reports(sid)[2]
+        if shot.get("clean_base_image") and data.get("reference") != "sheet":
+            before = self.reference(shot, "clean_base_image")
+        elif not before.is_file():
+            before = self.media(sid)
+        final = self.path("output", f"master_{self.plan.get('target_resolution', '4k')}.mp4")
+        if not final.is_file():
+            final = fast_assembler.select_media(self.root, shot)[1]
+        dest = self.path("output", "making_of.mp4")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path(dest.parent, ".fvd_" + secrets.token_hex(12) + ".mp4")
+        cmd = fast_assembler.build_making_of_command(before, final, tmp, self.plan["aspect_ratio"])
+        try:
+            subprocess.run([cmd[0], "-nostdin", "-v", "error", *cmd[1:]], check=True)
+            os.replace(tmp, self.path(dest))
+        finally:
+            tmp.unlink(missing_ok=True)
+        return dict(path=str(dest))
+
+    def postprocess(self, action, plan, data):
+        if action == "making-of":
+            return self.making_of(data)
+        sid = data.get("shot_id")
+        index = self.plan["shots"].index(self.shot(sid))
+        shot = plan["shots"][index]
+        fps = plan["fps"]
+        if action in ("clean-patch", "close-loop"):
+            return self.process_video(action, shot)
+        if action == "render-pack":
+            pack = shot.get("motion_pack") or plan.get("motion_pack")
+            if pack not in pack_renderer.PACK_IDS or shot["kind"] != "code_motion_card":
+                raise ValueError("Expected a code_motion_card with a supported motion pack")
+            rate = fps if fps in (50, 60) else 50
+            result = pack_renderer.render_pack(pack, self.media(sid), fps=rate, aspect_ratio=plan["aspect_ratio"],
+                                               frames=round(rate*shot["duration_sec"]), config=pack_renderer.shot_config(shot))
+            return dict(result, path=result["output"])
+        if action == "arc-lock":
+            size = quote_gate.NATIVE_720P_SIZES[plan["aspect_ratio"]]
+            config = plan.get("narrative_arc_lock", {})
+            if "arc_anchor_norm" in data:
+                anchor = data["arc_anchor_norm"]
+            else:
+                clip, _ = fast_assembler._resolve_clip(self.root, shot)
+                anchor = fast_assembler.detect_media_anchor(clip["path"], fps, size, clip["source_start_sec"],
+                                                           clip["duration_sec"])
+            shot["arc_anchor_norm"] = anchor
+            self.save_plan(plan)
+            transform = narrative_lock.compute_arc_lock_transform(
+                anchor, config.get("target_anchor_norm", narrative_lock.TARGET), config.get("max_zoom", 1.14), *size)
+            return dict(arc_anchor_norm=anchor, arc_transform=transform)
+
+        bind = data.get("bind_next_shot", False)
+        if not isinstance(bind, bool):
+            raise ValueError("Expected boolean bind_next_shot")
+        clip, limit = fast_assembler._resolve_clip(self.root, shot)
+        start = clip["source_start_sec"]
+        qa = dict(trim_start_sec=start, trim_end_sec=start+limit) if limit != float("inf") else None
+        box = shot.get("watermark_box_norm")
+        base = self.reference(shot, "clean_base_image") if box and shot.get("clean_base_image") else None
+        dest = self.path("work", "relays", sid + "_tail.png")
+        narrative_lock.extract_clean_relay_tail(clip["path"], dest, fps=fps, qa_frames_report=qa,
+                                                clean_base_image=base, watermark_box_norm=box)
+        if bind and index+1 < len(plan["shots"]):
+            plan["shots"][index+1]["start_ref_image"] = dest.relative_to(self.root).as_posix()
+            self.save_plan(plan)
+        return dict(path=str(dest))
+
     def update(self, action, data):
         plan = self.read_plan()
         if plan != self.plan:
             raise ValueError("工程单已被外部修改，请重启 Studio 后确认新报价")
         sid = data.get("shot_id")
+        if action in POST_ACTIONS:
+            return self.postprocess(action, plan, data)
         if action == "qa":
             return self.audit(sid)
         if action in ("approve", "watermark"):
@@ -109,11 +317,7 @@ class Studio:
                 self.shot(sid)
                 shot = next(s for s in plan["shots"] if s["shot_id"] == sid)
                 shot["watermark_box_norm"] = data.get("watermark_box_norm")
-            errors = quote_gate.validate_project_plan(plan)
-            if errors:
-                raise ValueError("\n".join(errors))
-            dump(self.path(self.source), plan)
-            self.plan = plan
+            self.save_plan(plan)
             return dict(saved=True, quote=quote_gate.estimate_quote(plan))
 
         if action not in ("preview", "assemble", "export-draft"):
@@ -177,6 +381,8 @@ class StudioHandler(BaseHTTPRequestHandler):
         if not secrets.compare_digest(self.headers.get("X-Flow-Token", "").encode(), studio.token.encode()):
             return self.send_json({"error": "Invalid X-Flow-Token"}, 403)
         if self.command == "GET":
+            if url.path == "/api/job":
+                return self.send_json(studio.job(parse_qs(url.query).get("job_id", [None])[0]))
             if url.path == "/api/state":
                 return self.send_json(studio.state())
             if url.path in ("/api/media", "/api/sheet", "/api/preview"):
@@ -191,7 +397,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                     self.headers_for(200, mime, path.stat().st_size)
                     shutil.copyfileobj(stream, self.wfile)
                 return
-        elif url.path in ("/api/qa", "/api/watermark", "/api/approve",
+        elif url.path in ("/api/job", "/api/qa", "/api/watermark", "/api/approve",
                            "/api/preview", "/api/assemble", "/api/export-draft"):
             size = int(self.headers.get("Content-Length", "0"))
             if not 0 < size <= 8192 or self.headers.get_content_type() != "application/json":
@@ -201,6 +407,11 @@ class StudioHandler(BaseHTTPRequestHandler):
             data = json.loads(body)
             if not isinstance(data, dict):
                 raise ValueError("Expected JSON object")
+            if url.path == "/api/job":
+                receipt = studio.submit(data)
+                if receipt is None:
+                    return self.send_json({"error": "已有任务正在执行"}, 409)
+                return self.send_json(receipt, 202)
             if not studio.lock.acquire(blocking=False):
                 return self.send_json({"error": "已有任务正在执行"}, 409)
             try:

@@ -281,20 +281,28 @@ def _check(value, spec, loc, errors):
     if "enum" in spec and value not in spec["enum"]:
         errors.append(f"{loc}: expected one of {spec['enum']}")
     if typ == "object":
-        props = spec["properties"]
+        props = spec.get("properties", {})
+        if spec.get("additionalProperties") is True:
+            try:
+                json.dumps(value, allow_nan=False)
+            except (TypeError, ValueError):
+                errors.append(f"{loc}: expected JSON values")
         for key in spec.get("required", []):
             if key not in value:
                 errors.append(f"{loc}.{key}: required")
         for key, item in value.items():
             if key in props:
                 _check(item, props[key], f"{loc}.{key}", errors)
-            else:
+            elif spec.get("additionalProperties") is not True:
                 errors.append(f"{loc}.{key}: unknown field")
     elif typ == "array":
         if not spec.get("minItems", 0) <= len(value) <= spec.get("maxItems", math.inf):
             errors.append(f"{loc}: invalid length")
+        prefix = spec.get("prefixItems", ())
         for i, item in enumerate(value):
-            _check(item, spec["items"], f"{loc}[{i}]", errors)
+            child = prefix[i] if i < len(prefix) else spec.get("items")
+            if child:
+                _check(item, child, f"{loc}[{i}]", errors)
     elif typ in ("integer", "number"):
         if not spec.get("minimum", -math.inf) <= value <= spec.get("maximum", math.inf) or not math.isfinite(value):
             errors.append(f"{loc}: outside numeric range")
@@ -308,6 +316,8 @@ def _check(value, spec, loc, errors):
 def _scan(value, loc, errors):
     if isinstance(value, dict):
         for key, item in value.items():
+            if isinstance(key, str) and REDLINE_PATTERN.search(key.replace("\\", "/")):
+                errors.append(f"{RED} {loc}: prohibited field name")
             if loc == "plan" and key == "provider" and (not isinstance(item, str) or item not in ALLOWED_PROVIDERS):
                 errors.append(f"{RED} {loc}.{key}: unauthorized provider {item!r}")
             if key == "native_download_res" and item != "720p":
@@ -342,9 +352,14 @@ def validate_project_plan(plan, output_dir=None):
     if errors:
         return errors
     ids = set()
-    for shot in plan["shots"]:
+    for index, shot in enumerate(plan["shots"]):
         sid = shot["shot_id"]
         kind = shot["kind"]
+        if not index and shot.get("relay_from_prev_tail"):
+            errors.append(f"{sid}: first shot cannot relay_from_prev_tail")
+        rig = shot.get("camera_rig_3d")
+        if rig and rig["scene_source"] != "procedural_blockout" and not rig.get("asset_path", "").strip():
+            errors.append(f"{sid}: asset_path required for {rig['scene_source']}")
         if not sid or re.search(r'[\\/:*?"<>|\x00-\x1f]', sid) or sid.casefold() in ids:
             errors.append(f"invalid or duplicate shot_id: {sid}")
         ids.add(sid.casefold())
@@ -375,6 +390,13 @@ def validate_project_plan(plan, output_dir=None):
                 errors.append(f"{sid}: flow_loop_wallpaper requires watermark_box_norm")
             if not _has_complete_5block(shot):
                 errors.append(f"{sid}: flow_loop_wallpaper requires complete prompt_5block")
+        elif kind in ("flow_narrative_video", "colab_3d_v2v_shot"):
+            if shot.get("native_download_res") != "720p":
+                errors.append(f"{RED} {sid}: {kind} requires native_download_res='720p'")
+            if not _has_complete_5block(shot):
+                errors.append(f"{sid}: {kind} requires complete prompt_5block")
+            if kind == "colab_3d_v2v_shot" and not rig:
+                errors.append(f"{sid}: camera_rig_3d required")
         elif kind == "flow_macro_video":
             if shot.get("native_download_res") != "720p":
                 errors.append(f"{RED} {sid}: flow_macro_video requires native_download_res='720p'")
@@ -406,6 +428,12 @@ def estimate_quote(plan):
     budget = plan.get("quote_budget", {}) if isinstance(plan, dict) and isinstance(plan.get("quote_budget"), dict) else {}
     shots = plan.get("shots", []) if isinstance(plan, dict) and isinstance(plan.get("shots"), list) else []
     provider = plan.get("provider") if isinstance(plan, dict) else None
+    workspace = plan.get("colab_workspace") if isinstance(plan, dict) else None
+    target = plan.get("compute_target") if isinstance(plan, dict) else None
+    tier = workspace.get("gpu_tier", target) if isinstance(workspace, dict) else target
+    remote = (isinstance(workspace, dict) or target in ("colab_l4", "colab_a100")
+              or (isinstance(plan, dict) and plan.get("mode") == "colab_3d_v2v"))
+    batches = 0
     if isinstance(provider, str) and provider in ALLOWED_PROVIDERS:
         for shot in shots:
             if not isinstance(shot, dict) or not isinstance(shot.get("kind"), str) or "duration_sec" not in shot:
@@ -419,7 +447,11 @@ def estimate_quote(plan):
             seconds = Decimal(str(dur))
             model = provider
             flow = yuan = dollars = 0
-            if not shot["kind"].startswith("flow_"):
+            is_3d = shot["kind"] == "colab_3d_v2v_shot"
+            video = is_3d or shot["kind"].startswith("flow_")
+            if is_3d or (remote and video):
+                batches += 1
+            if not video:
                 model = shot.get("image_model", "local")
                 flow = 2 * n if model in ("nano_banana_2", "nano_banana_3") else 0
             elif model == "volcengine_seedance":
@@ -428,6 +460,10 @@ def estimate_quote(plan):
                 dollars = seconds * Decimal("0.35") * n
             else:
                 flow = 10 * n
+            rig = shot.get("camera_rig_3d")
+            if (is_3d and isinstance(rig, dict) and rig.get("stylize_mode") == "cloud_image_model"
+                    and shot.get("image_model") in ("nano_banana_2", "nano_banana_3")):
+                flow += 4 * n
             credits += flow
             cny += yuan
             usd += dollars
@@ -448,15 +484,25 @@ def estimate_quote(plan):
     ratio = round(100 * credits / pool, 3) if pool else None
     rows.append(f"\nTotal: {credits} Flow · CNY {cny} · USD {usd} · Pool {ratio}%"
                 if pool else f"\nTotal: {credits} Flow · CNY {cny} · USD {usd} · Pool unavailable")
-    return dict(total_flow_credits=credits, total_cny=float(cny), total_usd=float(usd),
+    cu = round(batches * (.45 if tier == "colab_a100" else .15), 2)
+    if cu:
+        rows.append(f"Estimated Colab CU: {cu:.2f}")
+    return dict(total_flow_credits=credits, total_cny=float(cny), total_usd=float(usd), estimated_colab_cu=cu,
                 pool_ratio_pct=ratio, effective_confirm_threshold=effective_threshold,
                 requires_double_confirm=double, can_proceed=proceed,
                 errors=errors, items=items, markdown="\n".join(rows))
 
 
-def prompt_blocks(shot, mode):
+def prompt_blocks(shot, mode, target_anchor_norm=(.5, .382)):
     parts = [shot.get("prompt_5block", {}).get(k, "").strip() for k in BLOCKS]
-    if mode == "live_wallpaper":
+    if mode in ("narrative_cut", "colab_3d_v2v") or shot.get("kind") in ("flow_narrative_video", "colab_3d_v2v_shot"):
+        tx, ty = target_anchor_norm
+        parts[0] += f" Visual composition anchor near normalized ({tx}, {ty}). Maintain screen direction across cuts."
+        if "no text, no subtitles, no watermarks" not in parts[3].lower():
+            parts[3] += " no text, no subtitles, no watermarks."
+        if FOLEY not in parts[4]:
+            parts[4] += " " + FOLEY + "."
+    elif mode == "live_wallpaper":
         if LOCK not in parts[0]:
             parts[0] = f"{LOCK}. {parts[0]}"
         parts[2] += " Loop returning naturally to the exact initial frame."
@@ -471,7 +517,7 @@ def compile_veo_prompt(shot, mode):
     return "\n".join(f"{key}: {text}" for key, text in prompt_blocks(shot, mode))
 
 
-def resolve_bunko_visual_dna(visual_dna_path, character_id):
+def resolve_bunko_visual_dna(visual_dna_path, character_id, *, reference_resolver=None):
     path = Path(visual_dna_path).resolve()
     dna = json.loads(path.read_text(encoding="utf-8-sig"))
     characters = dna.get("characters") if isinstance(dna, dict) else None
@@ -486,7 +532,8 @@ def resolve_bunko_visual_dna(visual_dna_path, character_id):
     ref = character.get("locked_ref_image")
     if not isinstance(ref, str) or not ref.strip():
         raise ValueError(f"{character_id}: missing locked_ref_image")
-    return dict(character_id=character_id, locked_ref_image=str((path.parent / ref).resolve()),
+    image = reference_resolver(path.parent, ref) if reference_resolver else (path.parent / ref).resolve()
+    return dict(character_id=character_id, locked_ref_image=str(image),
                 palette_hex=character.get("palette_hex", {}))
 
 

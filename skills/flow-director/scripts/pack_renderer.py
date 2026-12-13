@@ -26,6 +26,13 @@ PACKS = Path(__file__).resolve().parents[1] / "packs"
 PACK_IDS = ("pack_01_tvc_macro", "pack_02_product_launch")
 
 
+def shot_config(shot):
+    config = {**shot.get("typography", {}), **shot.get("pack_config", {})}
+    if "accent_hex" in config:
+        config.setdefault("accentHex", config["accent_hex"])
+    return config
+
+
 def resolve_browser() -> str | None:
     override = os.environ.get("FLOW_BROWSER_BIN")
     if override:

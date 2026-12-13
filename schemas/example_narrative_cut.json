@@ -1,0 +1,75 @@
+{
+  "project_id": "last_ferry",
+  "title": "末班渡船",
+  "mode": "narrative_cut",
+  "provider": "flow_inbox",
+  "aspect_ratio": "16:9",
+  "fps": 24,
+  "target_resolution": "720p",
+  "motion_pack": "pack_01_tvc_macro",
+  "quote_budget": { "approved_by_user": false },
+  "narrative_arc_lock": {
+    "enabled": true, "target_anchor_norm": [0.5, 0.382], "max_zoom": 1.14, "match_cut_weight": 0.6
+  },
+  "shots": [
+    {
+      "shot_id": "S01",
+      "kind": "code_motion_card",
+      "duration_sec": 1.5,
+      "motion_pack": "pack_02_product_launch",
+      "typography": { "headline": "末班渡船", "subline": "北岸 · 05:12", "accent_hex": "#FFC473" },
+      "pack_config": { "subline": "渡口 · 05:12" },
+      "arc_anchor_norm": [0.5, 0.382]
+    },
+    {
+      "shot_id": "S02",
+      "kind": "flow_narrative_video",
+      "duration_sec": 3,
+      "native_download_res": "720p",
+      "character_id": "lin",
+      "arc_anchor_norm": [0.47, 0.39, 0.2],
+      "audio_lead_sec": -0.18,
+      "subtitle_line": "雾散以前，船还会回来吗？",
+      "prompt_5block": {
+        "framing_and_light": "Blue dawn, medium profile under a curved pier roof.",
+        "subject_and_texture": "Lin in a rain-darkened wool coat, brass lantern in hand.",
+        "single_continuous_action": "Lin lifts the lantern toward the right.",
+        "hard_negatives": "No abrupt cuts or changes of wardrobe.",
+        "audio_foley_suffix": "A brass handle creaks."
+      }
+    },
+    {
+      "shot_id": "S03",
+      "kind": "flow_narrative_video",
+      "duration_sec": 3,
+      "native_download_res": "720p",
+      "character_id": "lin",
+      "relay_from_prev_tail": true,
+      "audio_lead_sec": 0.12,
+      "prompt_5block": {
+        "framing_and_light": "A slow push toward the lantern's amber halo.",
+        "subject_and_texture": "A warped reflection in the convex glass.",
+        "single_continuous_action": "Focus passes through the glass to a ferry light drifting right.",
+        "hard_negatives": "No strobe or focus hunting.",
+        "audio_foley_suffix": "Water taps the pilings."
+      }
+    },
+    {
+      "shot_id": "S04",
+      "kind": "flow_narrative_video",
+      "duration_sec": 4,
+      "native_download_res": "720p",
+      "arc_anchor_norm": [0.54, 0.36],
+      "relay_from_prev_tail": true,
+      "audio_lead_sec": -0.25,
+      "subtitle_line": "看，灯亮了。",
+      "prompt_5block": {
+        "framing_and_light": "Telephoto, pale fog around the amber bow light.",
+        "subject_and_texture": "A wooden ferry with a wet curved prow.",
+        "single_continuous_action": "The ferry glides right into the morning light.",
+        "hard_negatives": "No camera shake or sudden acceleration.",
+        "audio_foley_suffix": "A wet rope slides over timber."
+      }
+    }
+  ]
+}

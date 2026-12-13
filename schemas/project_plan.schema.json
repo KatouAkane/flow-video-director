@@ -15,7 +15,31 @@
     },
     "mode": {
       "type": "string",
-      "enum": ["tvc_trailer", "live_wallpaper"]
+      "enum": ["tvc_trailer", "live_wallpaper", "narrative_cut", "colab_3d_v2v"]
+    },
+    "narrative_arc_lock": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "target_anchor_norm": {
+          "type": "array", "minItems": 2, "maxItems": 2, "default": [0.5, 0.382],
+          "items": { "type": "number", "minimum": 0.05, "maximum": 0.95 }
+        },
+        "max_zoom": { "type": "number", "minimum": 1, "maximum": 1.18, "default": 1.14 },
+        "match_cut_weight": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.6 }
+      }
+    },
+    "colab_workspace": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "lifecycle_mode": { "type": "string", "enum": ["one_shot_batch", "persistent_remote_backend"], "default": "one_shot_batch" },
+        "gpu_tier": { "type": "string", "enum": ["colab_l4", "colab_a100"], "default": "colab_l4" },
+        "drive_shared_root": { "type": "string", "minLength": 1, "default": "/content/drive/MyDrive/ComfyUI-Shared" },
+        "preload_pack_ids": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "local_bridge_port": { "type": "integer", "minimum": 1024, "maximum": 65535, "default": 8188 }
+      }
     },
     "provider": {
       "type": "string",
@@ -74,6 +98,7 @@
     "shots": {
       "type": "array",
       "minItems": 1,
+      "allOf": [{ "prefixItems": [{ "properties": { "relay_from_prev_tail": { "const": false } } }] }],
       "items": {
         "type": "object",
         "required": ["shot_id", "kind", "duration_sec"],
@@ -82,7 +107,44 @@
           "shot_id": { "type": "string" },
           "kind": {
             "type": "string",
-            "enum": ["static_4k_brand", "flow_macro_video", "flow_loop_wallpaper", "code_motion_card"]
+            "enum": ["static_4k_brand", "flow_macro_video", "flow_loop_wallpaper", "code_motion_card", "flow_narrative_video", "colab_3d_v2v_shot"]
+          },
+          "motion_pack": { "type": "string", "minLength": 1 },
+          "pack_config": { "type": "object", "additionalProperties": true },
+          "character_id": { "type": "string", "minLength": 1 },
+          "start_ref_image": { "type": "string", "minLength": 1 },
+          "end_ref_image": { "type": "string", "minLength": 1 },
+          "relay_from_prev_tail": { "type": "boolean", "default": false },
+          "arc_anchor_norm": {
+            "type": "array", "minItems": 2, "maxItems": 3,
+            "prefixItems": [
+              { "type": "number", "minimum": 0, "maximum": 1 },
+              { "type": "number", "minimum": 0, "maximum": 1 },
+              { "type": "number", "minimum": 0.05, "maximum": 0.5 }
+            ]
+          },
+          "audio_lead_sec": { "type": "number", "minimum": -0.3, "maximum": 0.3, "default": 0 },
+          "subtitle_line": { "type": "string" },
+          "camera_rig_3d": {
+            "type": "object", "additionalProperties": false,
+            "required": ["scene_source", "preset"],
+            "properties": {
+              "scene_source": { "type": "string", "enum": ["procedural_blockout", "glb_asset", "ply_pointcloud"] },
+              "asset_path": { "type": "string" },
+              "preset": { "type": "string", "enum": ["orbit", "dolly_in", "crane_arc", "turntable_macro", "fpv_track"] },
+              "fov_deg": { "type": "number", "minimum": 18, "maximum": 90, "default": 35 },
+              "yaw_start_deg": { "type": "number", "minimum": -360, "maximum": 360 },
+              "yaw_end_deg": { "type": "number", "minimum": -360, "maximum": 360 },
+              "pitch_start_deg": { "type": "number", "minimum": -89, "maximum": 89 },
+              "pitch_end_deg": { "type": "number", "minimum": -89, "maximum": 89 },
+              "distance_start": { "type": "number", "minimum": 0.1, "maximum": 1000 },
+              "distance_end": { "type": "number", "minimum": 0.1, "maximum": 1000 },
+              "stylize_mode": { "type": "string", "enum": ["textured_direct", "comfy_controlnet", "cloud_image_model"], "default": "comfy_controlnet" }
+            },
+            "allOf": [{
+              "if": { "properties": { "scene_source": { "enum": ["glb_asset", "ply_pointcloud"] } } },
+              "then": { "required": ["asset_path"], "properties": { "asset_path": { "minLength": 1, "pattern": "\\S" } } }
+            }]
           },
           "duration_sec": { "type": "number", "minimum": 0.5, "maximum": 30.0 },
           "candidates_multiplier": { "type": "integer", "enum": [1, 2, 3, 4], "default": 1 },
@@ -140,6 +202,14 @@
           }
         },
         "allOf": [
+          {
+            "if": { "properties": { "kind": { "const": "flow_narrative_video" } } },
+            "then": { "required": ["native_download_res", "prompt_5block"] }
+          },
+          {
+            "if": { "properties": { "kind": { "const": "colab_3d_v2v_shot" } } },
+            "then": { "required": ["native_download_res", "camera_rig_3d", "prompt_5block"] }
+          },
           {
             "if": { "properties": { "kind": { "const": "flow_loop_wallpaper" } } },
             "then": {

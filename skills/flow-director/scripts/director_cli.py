@@ -11,9 +11,10 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     __package__ = "scripts"
 
-from . import audio_sync, clean_patch, colab_burst, fast_assembler, frame_qa, quote_gate
+from . import audio_sync, clean_patch, colab_burst, fast_assembler, frame_qa, narrative_lock, quote_gate
 
 ALLOWED_ACTIONS = frozenset({
+    "arc-lock", "extract-tail",
     "validate", "quote", "board", "export-draft", "qa-cutout",
     "qa-frames", "clean-patch", "audio-plan", "colab-pack", "assemble",
     "qa-audio", "close-loop", "build-timeline", "upscale", "serve", "render-pack", "bunko",
@@ -35,6 +36,22 @@ def parser():
             p.add_argument("--out", required=name != "validate")
         if name == "export-draft":
             p.add_argument("--clips", required=True, help="JSON array with shot_id and path")
+    p = commands.add_parser("arc-lock", help="检测工程或媒体的构图锚点并输出变换")
+    source = p.add_mutually_exclusive_group(required=True)
+    source.add_argument("--plan")
+    source.add_argument("--input", "--image", "--video", "--media")
+    p.add_argument("--project-dir")
+    p.add_argument("--fps", type=float, default=24.)
+    p.add_argument("--target-anchor-norm", type=float, nargs=2)
+    p.add_argument("--max-zoom", type=float)
+    p.add_argument("--out", "--report", dest="report")
+    p = commands.add_parser("extract-tail", help="导出 QA 安全窗口净尾帧")
+    p.add_argument("--video", "--input", required=True)
+    p.add_argument("--fps", type=float, default=24.)
+    p.add_argument("--qa-frames-report", "--qa-report")
+    p.add_argument("--clean-base", "--clean-base-image")
+    p.add_argument("--box", "--watermark-box-norm", type=float, nargs=4)
+    p.add_argument("--out", required=True)
     p = commands.add_parser("qa-cutout", help="检测白边并导出深暗底图（可选 --clean-out 净化透明通道噪声）")
     p.add_argument("--image", required=True)
     p.add_argument("--out")
@@ -119,12 +136,46 @@ def parser():
     return cli
 
 
+def arc_report(args, plan):
+    if plan:
+        root = Path(args.project_dir or Path(args.plan).parent).resolve()
+        config = plan.get("narrative_arc_lock", {})
+        size = quote_gate.NATIVE_720P_SIZES[plan["aspect_ratio"]]
+        fps = plan["fps"]
+    else:
+        from PIL import Image
+        config, fps = {}, args.fps
+        if Path(args.input).suffix.lower() in fast_assembler.STILLS:
+            with Image.open(args.input) as image:
+                size = image.size
+        else:
+            size = (1280, 720)
+
+    def transform(anchor):
+        return narrative_lock.compute_arc_lock_transform(
+            anchor, args.target_anchor_norm or config.get("target_anchor_norm", narrative_lock.TARGET),
+            args.max_zoom if args.max_zoom is not None else config.get("max_zoom", 1.14), *size)
+
+    if not plan:
+        return transform(fast_assembler.detect_media_anchor(args.input, fps, size))
+    results = {}
+    for shot in plan["shots"]:
+        anchor = shot.get("arc_anchor_norm")
+        if not anchor:
+            clip, _ = fast_assembler._resolve_clip(root, shot)
+            anchor = fast_assembler.detect_media_anchor(clip["path"], fps, size, clip["source_start_sec"],
+                                                        clip["duration_sec"])
+        results[shot["shot_id"]] = transform(anchor)
+    return results
+
+
 def main(argv=None):
     args = parser().parse_args(argv)
     try:
         if args.action not in ALLOWED_ACTIONS:
             raise ValueError(f"[REDLINE_VIOLATION] unauthorized action: {args.action}")
-        if hasattr(args, "plan"):
+        plan = None
+        if getattr(args, "plan", None):
             plan = read_json(args.plan)
             errors = quote_gate.validate_project_plan(plan, getattr(args, "out", None))
             if errors:
@@ -132,6 +183,13 @@ def main(argv=None):
         action = args.action
         if action == "validate":
             result = {"valid": True}
+        elif action == "arc-lock":
+            result = arc_report(args, plan)
+        elif action == "extract-tail":
+            result = narrative_lock.extract_clean_relay_tail(
+                args.video, args.out, fps=args.fps, clean_base_image=args.clean_base,
+                watermark_box_norm=args.box,
+                qa_frames_report=read_json(args.qa_frames_report) if args.qa_frames_report else None)
         elif action == "quote":
             result = quote_gate.estimate_quote(plan)
         elif action == "board":
