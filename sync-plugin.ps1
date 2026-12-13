@@ -462,7 +462,7 @@ function Write-TxState {
         New-Item -ItemType Directory -Path $parent -Force | Out-Null
     }
     $tmpPath = $TxFilePath + ".tmp." + [guid]::NewGuid().ToString("N")
-    $json = $State | ConvertTo-Json -Depth 6
+    $json = $State | ConvertTo-Json -Depth 8
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     try {
         [System.IO.File]::WriteAllText($tmpPath, $json, $utf8NoBom)
@@ -984,6 +984,286 @@ function Invoke-Tier2Rollback {
     }
 }
 
+function Test-PathInsideDirectory {
+    param([string]$Path, [string]$BaseDir)
+    $prefix = [IO.Path]::GetFullPath($BaseDir).TrimEnd('\') + '\'
+    return [IO.Path]::GetFullPath($Path).StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
+}
+
+function ConvertTo-ValidatedRelativeSubpaths {
+    param([object]$Items, [string]$FieldName, [string[]]$BaseDirs)
+    if ($Items -isnot [array]) { throw "Refusing Tier-3: '$FieldName' must be an array." }
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($entry in $Items) {
+        if ($entry -isnot [string]) { throw "Refusing Tier-3: invalid path in '$FieldName'." }
+        $rel = $entry.Replace('/', '\')
+        $parts = $rel.Split('\')
+        foreach ($part in $parts) {
+            if (-not (Test-ValidDirectChildName $part)) {
+                throw "Refusing Tier-3: invalid relative path '$rel' in '$FieldName'."
+            }
+        }
+        foreach ($base in $BaseDirs) {
+            $path = $base
+            foreach ($part in $parts) {
+                $path = [IO.Path]::Combine($path, $part)
+                if ([FlowPluginSyncNative]::IsReparsePoint($path)) {
+                    throw "Refusing Tier-3: reparse point '$path'."
+                }
+            }
+            if (-not (Test-PathInsideDirectory $path $base)) {
+                throw "Refusing Tier-3: '$rel' escapes '$base'."
+            }
+        }
+        if ($seen.Add($rel)) { $rel }
+    }
+}
+
+# Enumerate one level at a time so no link is followed, even for unlisted entries.
+function Get-Tier3Tree {
+    param([string]$Root)
+    $files = [Collections.Generic.List[string]]::new()
+    $dirs = [Collections.Generic.List[string]]::new()
+    $queue = [Collections.Generic.Queue[string]]::new()
+    if ([FlowPluginSyncNative]::IsReparsePoint($Root) -or [IO.File]::Exists($Root)) {
+        throw "Refusing Tier-3: invalid directory '$Root'."
+    }
+    if ([IO.Directory]::Exists($Root)) { $queue.Enqueue($Root) }
+    while ($queue.Count) {
+        foreach ($path in [IO.Directory]::GetFileSystemEntries($queue.Dequeue())) {
+            $attrs = [IO.File]::GetAttributes($path)
+            if ($attrs -band [IO.FileAttributes]::ReparsePoint) {
+                throw "Refusing Tier-3: reparse point '$path'."
+            }
+            $rel = $path.Substring($Root.Length + 1)
+            if ($attrs -band [IO.FileAttributes]::Directory) {
+                $dirs.Add($rel)
+                $queue.Enqueue($path)
+            } else {
+                $files.Add($rel)
+            }
+        }
+    }
+    return @{ Files = $files.ToArray(); Dirs = $dirs.ToArray() }
+}
+
+# Shared read-only preflight for dry-run, locked recovery and in-process rollback.
+function Get-Tier3Snapshot {
+    param([hashtable]$State, [string]$TargetFull, [string]$SourceDir, [string[]]$ItemsToSync, [switch]$Prepare)
+    $stage = $State.stageDir
+    $backup = $State.backupDir
+    $parent = Split-Path -Parent $TargetFull
+    if ($State.tier -ne "tier3" -or $State.targetWasEmpty -isnot [bool] -or
+        $stage -isnot [string] -or $backup -isnot [string] -or
+        -not (Test-OwnedStagingPath $stage $parent $SourceDir $TargetFull) -or
+        -not (Test-OwnedBackupPath $backup $parent $SourceDir $TargetFull) -or
+        $stage -ine (Resolve-NormalizedPath $stage) -or $backup -ine (Resolve-NormalizedPath $backup)) {
+        throw "Refusing Tier-3: invalid journal or unowned stage/backup."
+    }
+    $targetTree = Get-Tier3Tree $TargetFull
+    $backupTree = Get-Tier3Tree $backup
+    $stageTree = Get-Tier3Tree $stage
+    if ($Prepare) {
+        if ($backupTree.Files.Count -or $backupTree.Dirs.Count) { throw "Tier-3 backup is not empty." }
+        $State.originalFiles = $targetTree.Files
+        $State.originalDirs = $targetTree.Dirs
+        $State.stagedFiles = @($stageTree.Files | Where-Object { $_.Split('\')[0] -in $ItemsToSync })
+        $State.stagedDirs = @($stageTree.Dirs | Where-Object { $_.Split('\')[0] -in $ItemsToSync })
+    }
+    $bases = @($TargetFull, $backup, $stage)
+    foreach ($key in @("originalFiles", "originalDirs", "backedUpFiles", "installedFiles",
+                       "restoredFiles", "unrestoredFiles", "stagedFiles", "stagedDirs")) {
+        if ($key -in @("restoredFiles", "unrestoredFiles", "stagedFiles", "stagedDirs") -and
+            -not $State.ContainsKey($key)) { continue }
+        $State[$key] = @(ConvertTo-ValidatedRelativeSubpaths $State[$key] $key $bases)
+    }
+    if ($State.originalEntries -isnot [array]) { throw "Invalid Tier-3 originalEntries." }
+    [void](ConvertTo-ValidatedDirectChildNames $State.originalEntries "originalEntries" $TargetFull)
+    foreach ($rel in ($State.installedFiles + $State["stagedFiles"] + $State["stagedDirs"])) {
+        if ($null -ne $rel -and $rel.Split('\')[0] -notin $ItemsToSync) {
+            throw "Refusing Tier-3: '$rel' is outside distribution items."
+        }
+    }
+    foreach ($rel in ($backupTree.Files + $State.backedUpFiles + $State["restoredFiles"])) {
+        if ($null -ne $rel -and $rel -notin $State.originalFiles) {
+            throw "Refusing Tier-3: unknown original file '$rel'."
+        }
+    }
+    if ($State.targetWasEmpty -and ($State.originalEntries.Count -or $State.originalFiles.Count -or
+        $State.originalDirs.Count -or $backupTree.Dirs.Count)) {
+        throw "Refusing Tier-3: empty origin conflicts with original or backup entries."
+    }
+    foreach ($rel in $targetTree.Files) {
+        if ($rel -notin $State.installedFiles -and $rel -notin $State.originalFiles) {
+            throw "Refusing Tier-3: unexpected target file '$rel' outside transaction."
+        }
+    }
+    return @{ Target = $targetTree; Backup = $backupTree }
+}
+
+function Test-Tier3Published {
+    param([hashtable]$State, [hashtable]$Tree, [string[]]$ItemsToSync)
+    if (-not (Test-ValidRestoredMirror $State.target $ItemsToSync)) { return $false }
+    foreach ($rel in $State["stagedFiles"]) {
+        if ($rel -notin $State.installedFiles) { return $false }
+    }
+    foreach ($rel in $State.installedFiles) {
+        if ($rel -notin $Tree.Files) { return $false }
+    }
+    foreach ($rel in $Tree.Files) {
+        if ($rel -notin $State.installedFiles) { return $false }
+    }
+    return $true
+}
+
+function Move-Tier3File {
+    param([string]$From, [string]$To)
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($To))
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        try {
+            [IO.File]::Move($From, $To)
+            return
+        } catch [IO.IOException], [UnauthorizedAccessException] {
+            if ($attempt -eq 3) { throw }
+            Start-Sleep -Milliseconds 80
+        }
+    }
+}
+
+function Remove-Tier3EmptyDirs {
+    param([string]$Root, [string[]]$Dirs, [string[]]$Keep, [string[]]$IncomingFiles = @())
+    foreach ($rel in ($Dirs | Sort-Object { $_.Split('\').Length } -Descending)) {
+        if ($rel -in $Keep) { continue }
+        $path = [IO.Path]::Combine($Root, $rel)
+        if ([FlowPluginSyncNative]::IsReparsePoint($path)) { throw "Refusing reparse point '$path'." }
+        if (-not [IO.Directory]::Exists($path)) { continue }
+        try {
+            if ([IO.Directory]::GetFileSystemEntries($path).Length -eq 0) {
+                [IO.Directory]::Delete($path, $false)
+                continue
+            }
+        } catch [IO.IOException], [UnauthorizedAccessException] {
+            Write-Verbose "Keeping watched directory '$path': $_"
+        }
+        foreach ($file in $IncomingFiles) {
+            if (Test-PathOverlap $rel $file) { throw "Directory '$path' blocks installing '$file'." }
+        }
+    }
+}
+
+function Invoke-Tier3LeafSync {
+    param([hashtable]$State, [string]$TxFile, [string[]]$ItemsToSync)
+    $target = $State.target
+    $stage = $State.stageDir
+    $backup = $State.backupDir
+    [void][IO.Directory]::CreateDirectory($backup)
+    Write-TxState $TxFile $State
+    foreach ($rel in $State.originalFiles) {
+        $State.backedUpFiles += $rel
+        Write-TxState $TxFile $State
+        Move-Tier3File ([IO.Path]::Combine($target, $rel)) ([IO.Path]::Combine($backup, $rel))
+    }
+    Remove-Tier3EmptyDirs $target $State.originalDirs $State.stagedDirs $State.stagedFiles
+
+    $State.phase = "tier3_installing"
+    Write-TxState $TxFile $State
+    foreach ($rel in $State.stagedDirs) {
+        [void][IO.Directory]::CreateDirectory([IO.Path]::Combine($target, $rel))
+    }
+    foreach ($rel in $State.stagedFiles) {
+        $State.installedFiles += $rel
+        Write-TxState $TxFile $State
+        Move-Tier3File ([IO.Path]::Combine($stage, $rel)) ([IO.Path]::Combine($target, $rel))
+    }
+
+    $State.phase = "tier3_verifying"
+    Write-TxState $TxFile $State
+    if (-not (Test-Tier3Published $State (Get-Tier3Tree $target) $ItemsToSync)) {
+        throw "Tier-3 post-install verification failed at '$target'."
+    }
+}
+
+function Invoke-Tier3Rollback {
+    param([hashtable]$State, [string]$TxFile, [string]$TargetFull, [string]$SourceDir, [string[]]$ItemsToSync)
+    $snapshot = Get-Tier3Snapshot $State $TargetFull $SourceDir $ItemsToSync
+    $backup = $State.backupDir
+    $stage = $State.stageDir
+
+    # Intent is logged before moves. Disk presence distinguishes an untouched or
+    # already restored original from a same-name installation after a crash.
+    $State.backedUpFiles = $snapshot.Backup.Files
+    $State.restoredFiles = @($State.originalFiles | Where-Object {
+        $_ -in $snapshot.Target.Files -and $_ -notin $State.backedUpFiles
+    })
+    $State.installedFiles = @($State.installedFiles | Where-Object {
+        $_ -in $snapshot.Target.Files -and $_ -notin $State.restoredFiles
+    })
+    $State.phase = "tier3_rollback"
+    $State.unrestoredFiles = @()
+    Write-TxState $TxFile $State
+    $failures = [Collections.Generic.List[string]]::new()
+    foreach ($rel in $State.installedFiles) {
+        $from = [IO.Path]::Combine($TargetFull, $rel)
+        $to = [IO.Path]::Combine($stage, $rel)
+        if ([IO.File]::Exists($to) -or [IO.Directory]::Exists($to)) {
+            $to = [IO.Path]::Combine($stage, ([guid]::NewGuid().ToString("N") + ".withdraw"), $rel)
+        }
+        try {
+            Move-Tier3File $from $to
+        } catch [IO.IOException], [UnauthorizedAccessException] {
+            $failures.Add("withdraw '$rel': $_")
+            continue
+        }
+        $State.installedFiles = @($State.installedFiles -ne $rel)
+        Write-TxState $TxFile $State
+    }
+
+    # Older or hand-recovered journals may only carry the original inventory.
+    $createdDirs = $snapshot.Target.Dirs
+    if ($State.ContainsKey("stagedDirs")) { $createdDirs = $State.stagedDirs }
+    Remove-Tier3EmptyDirs $TargetFull $createdDirs $State.originalDirs
+    foreach ($rel in (@("") + $State.originalDirs)) {
+        try {
+            [void][IO.Directory]::CreateDirectory([IO.Path]::Combine($TargetFull, $rel))
+        } catch [IO.IOException], [UnauthorizedAccessException] {
+            $failures.Add("recreate '$rel': $_")
+        }
+    }
+    foreach ($rel in $State.backedUpFiles) {
+        try {
+            Move-Tier3File ([IO.Path]::Combine($backup, $rel)) ([IO.Path]::Combine($TargetFull, $rel))
+        } catch [IO.IOException], [UnauthorizedAccessException] {
+            $failures.Add("restore '$rel': $_")
+            continue
+        }
+        $State.backedUpFiles = @($State.backedUpFiles -ne $rel)
+        $State.restoredFiles += $rel
+        Write-TxState $TxFile $State
+    }
+
+    $after = Get-Tier3Tree $TargetFull
+    $State.backedUpFiles = (Get-Tier3Tree $backup).Files
+    $missing = @($State.originalFiles | Where-Object { $_ -notin $after.Files })
+    $State.unrestoredFiles = @(ConvertTo-UniqueStringArray ($State.installedFiles + $State.backedUpFiles + $missing))
+    $valid = if ($State.targetWasEmpty) { $after.Files.Count -eq 0 } else { Test-ValidPluginManifest $TargetFull }
+    if (-not $valid -or $failures.Count -or $State.unrestoredFiles.Count) {
+        $State.phase = "tier3_rollback_incomplete"
+        Write-TxState $TxFile $State
+        [Console]::Error.WriteLine("[SYNC ROLLBACK INCOMPLETE] Backup preserved at: $backup")
+        throw "Tier-3 rollback incomplete at '$TargetFull': $($State.unrestoredFiles -join ', ') $($failures -join ', ')"
+    }
+    $pending = ""
+    if ([IO.Directory]::Exists($backup)) {
+        try {
+            Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction Stop
+        } catch {
+            $pending = $backup
+            [Console]::Error.WriteLine("[SYNC CLEANUP FAILED] Empty backup '$backup': $_")
+        }
+    }
+    return @{ PendingBackupCleanup = $pending }
+}
+
 function Resolve-PendingSyncRecoveryPlan {
     param(
         [Parameter(Mandatory = $true)][string]$TargetParent,
@@ -1006,6 +1286,7 @@ function Resolve-PendingSyncRecoveryPlan {
         TxBackup               = ""
         TxTargetWasEmpty       = $false
         LegacyPublishState     = $null
+        Tier3State             = $null
         TxOrig                 = @()
         TxBackedUp             = @()
         TxInstalled            = @()
@@ -1135,6 +1416,12 @@ function Resolve-PendingSyncRecoveryPlan {
         $plan.StaleStages = @($txStale)
         $plan.StaleBackups = @($txStaleBackups)
 
+        # Deferred cleanup can outlive the transaction that checked these trees.
+        # Recheck descendants under the current lock (and during read-only planning).
+        foreach ($stalePath in ($txStale + $txStaleBackups)) {
+            [void](Get-Tier3Tree $stalePath)
+        }
+
         $backupExists = (-not [string]::IsNullOrWhiteSpace($txBackup)) -and (Test-Path -LiteralPath $txBackup -PathType Container)
         $stageExists = (-not [string]::IsNullOrWhiteSpace($txStage)) -and (Test-Path -LiteralPath $txStage -PathType Container)
 
@@ -1172,6 +1459,27 @@ function Resolve-PendingSyncRecoveryPlan {
         }
 
         switch ($txPhase) {
+            { $_ -in @("tier3_backing_up", "tier3_installing", "tier3_verifying", "tier3_rollback", "tier3_rollback_incomplete") } {
+                $state = @{}
+                foreach ($prop in $tx.PSObject.Properties) { $state[$prop.Name] = $prop.Value }
+                $state.target = $TargetFull
+                $snapshot = Get-Tier3Snapshot $state $TargetFull $SourceDir $ItemsToSync
+                $plan.Tier3State = $state
+                $plan.HandledBackup = $txBackup
+                $plan.WillLeaveValidTarget = $true
+                if ($txPhase -eq "tier3_verifying" -and (Test-Tier3Published $state $snapshot.Target $ItemsToSync)) {
+                    $plan.JournalAction = "tier3_finalize_completed"
+                    $plan.WillLeaveValidManifest = $true
+                } else {
+                    if ($txPhase -in @("tier3_installing", "tier3_verifying") -and
+                        $state.backedUpFiles.Count -and -not $backupExists) {
+                        throw "Refusing Tier-3 recovery: expected backup '$txBackup' is missing."
+                    }
+                    $plan.JournalAction = "tier3_rollback"
+                    $plan.WillLeaveValidManifest = -not $txTargetWasEmpty
+                }
+                $plan.Summary = $plan.JournalAction
+            }
             { $_ -in @("tier1_moving_target_to_backup", "tier1_moving_stage_to_target", "tier1_verifying", "tier1_rollback_incomplete") } {
                 if ($targetExistsAny -and (-not $targetExistsDir)) {
                     throw "Unable to recover interrupted Tier-1 transaction ($txPhase): target '$TargetFull' exists and is not a directory."
@@ -1477,6 +1785,17 @@ function Invoke-PendingSyncRecovery {
         "tier1_noop_target_intact" {
             if (-not [string]::IsNullOrWhiteSpace($plan.TxStage)) { $staleToClean.Add($plan.TxStage) }
         }
+        "tier3_finalize_completed" {
+            Write-Host "[SYNC RECOVERY] Verified completed Tier-3 mirror at '$TargetFull'"
+            $staleBackupsToClean.Add($plan.TxBackup)
+            $staleToClean.Add($plan.TxStage)
+        }
+        "tier3_rollback" {
+            Write-Host "[SYNC RECOVERY] Recovering interrupted Tier-3 transaction ($($plan.TxPhase))"
+            $rb = Invoke-Tier3Rollback $plan.Tier3State $TxFile $TargetFull $SourceDir $ItemsToSync
+            if ($rb.PendingBackupCleanup) { $deferredStaleBackups.Add($rb.PendingBackupCleanup) }
+            $staleToClean.Add($plan.TxStage)
+        }
         "tier2_finalize_completed" {
             if ((-not [string]::IsNullOrWhiteSpace($plan.TxBackup)) -and (Test-Path -LiteralPath $plan.TxBackup -PathType Container)) {
                 Write-Host "[SYNC RECOVERY] Verified completed Tier-2 mirror at '$TargetFull'; removing obsolete backup '$($plan.TxBackup)'"
@@ -1698,6 +2017,8 @@ if ($DryRun) {
         -ItemsToSync $ItemsToSync
     if (-not $dryPlan.WillLeaveValidTarget) {
         Assert-ValidTargetDirectory -CanonicalTarget $TargetFull -DisplayTarget $TargetFullRaw
+    } elseif ($dryPlan.Tier3State) {
+        Write-Host "[DRY RUN] Pending recovery detected: $($dryPlan.Summary) ($($dryPlan.TxPhase))"
     } else {
         Write-Host "[DRY RUN] Pending interrupted sync transaction detected ($($dryPlan.Summary)); real run will recover under lock before mirroring."
     }
@@ -1724,6 +2045,7 @@ $movedOldToBackup = $false
 $movedStageToTarget = $false
 $txPreserved = $false
 $txOwnedByCurrentRun = $false
+$useTier3 = $false
 $carriedStaleStages = @()
 $carriedStaleBackups = @()
 $pendingStaleBackups = New-Object 'System.Collections.Generic.List[string]'
@@ -1988,7 +2310,12 @@ try {
                         staleStages     = @($carriedStaleStages)
                         staleBackups    = @($carriedStaleBackups)
                     }
-                    Move-EntryWithRetry -SourcePath $existing.FullName -DestinationPath $bPath -Attempts 2 -DelayMs 80
+                    try {
+                        Move-EntryWithRetry -SourcePath $existing.FullName -DestinationPath $bPath -Attempts 2 -DelayMs 80
+                    } catch [System.IO.IOException], [System.UnauthorizedAccessException] {
+                        $useTier3 = $existing.PSIsContainer -and (-not [FlowPluginSyncNative]::IsReparsePoint($existing.FullName))
+                        throw
+                    }
                 }
 
                 Write-TxState -TxFilePath $TxFile -State @{
@@ -2054,10 +2381,19 @@ try {
                 $movedStageToTarget = $true
             } catch {
                 $txError = $_
+                $rollbackStage = $StageDir
+                $rollbackStale = @($carriedStaleStages)
+                if ($useTier3) {
+                    # No installs yet. Keep the prepared stage out of withdrawal,
+                    # but track it for cleanup if pre-rollback itself is interrupted.
+                    $rollbackStage = ""
+                    $rollbackStale += $StageDir
+                }
+                $txPreserved = $true
                 $rb = Invoke-Tier2Rollback `
                     -TargetFull $TargetFull `
                     -BackupDir $BackupDir `
-                    -StageDir $StageDir `
+                    -StageDir $rollbackStage `
                     -TxFile $TxFile `
                     -TargetParent $TargetParent `
                     -SourceDir $SourceDir `
@@ -2065,7 +2401,7 @@ try {
                     -OriginalEntries $originalEntries `
                     -BackedUpNames $backedUp.ToArray() `
                     -InstalledNames $installed.ToArray() `
-                    -StaleStages $carriedStaleStages `
+                    -StaleStages $rollbackStale `
                     -StaleBackups $carriedStaleBackups `
                     -TargetWasEmpty $targetWasEmpty `
                     -OriginalErrorMessage $txError.Exception.Message
@@ -2076,7 +2412,39 @@ try {
                 if ($rb.BackupPreserved -and (-not [string]::IsNullOrWhiteSpace($rb.PendingBackupCleanup))) {
                     $pendingStaleBackups.Add($rb.PendingBackupCleanup)
                 }
-                throw $txError
+                $txPreserved = $false
+                if (-not $useTier3) { throw $txError }
+
+                Write-Host "[SYNC] Tier-3 leaf sync for watched subdirectories"
+                $leafState = @{
+                    version = 1
+                    plugin = "flow-video-director"
+                    runId = $runId
+                    target = $TargetFull
+                    tier = "tier3"
+                    phase = "tier3_backing_up"
+                    stageDir = $StageDir
+                    backupDir = $BackupDir
+                    targetWasEmpty = [bool]$targetWasEmpty
+                    originalEntries = @($originalEntries)
+                    backedUpFiles = @()
+                    installedFiles = @()
+                    staleStages = @($carriedStaleStages)
+                    staleBackups = @($carriedStaleBackups)
+                }
+                [void](Get-Tier3Snapshot $leafState $TargetFull $SourceDir $ItemsToSync -Prepare)
+                $txPreserved = $true
+                try {
+                    Invoke-Tier3LeafSync $leafState $TxFile $ItemsToSync
+                    $movedStageToTarget = $true
+                    $txPreserved = $false
+                } catch {
+                    $leafError = $_
+                    $rb = Invoke-Tier3Rollback $leafState $TxFile $TargetFull $SourceDir $ItemsToSync
+                    if ($rb.PendingBackupCleanup) { $pendingStaleBackups.Add($rb.PendingBackupCleanup) }
+                    $txPreserved = $false
+                    throw $leafError
+                }
             }
 
             if ($movedStageToTarget -and (Test-Path -LiteralPath $BackupDir)) {
@@ -2102,6 +2470,7 @@ try {
 
     if ($StageDir -and (Test-Path -LiteralPath $StageDir)) {
         try {
+            if ($useTier3) { [void](Get-Tier3Tree $StageDir) }
             Remove-Item -LiteralPath $StageDir -Recurse -Force -ErrorAction Stop
         } catch {
             $finalStale.Add($StageDir)

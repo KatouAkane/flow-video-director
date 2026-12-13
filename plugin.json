@@ -1,7 +1,7 @@
 {
   "name": "flow-video-director",
   "displayName": "Flow Video Director · 合规商业大片与4K动态壁纸导演台",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "面向 Windows + RTX 5070 Laptop (8G NVENC) 定制的零封号 AI 制片插件。融合 AGY 内置浏览器直控官方 Google Flow、事前积分报价熔断、4K 静帧锁品牌、12 帧截尾与像素位移跳帧质检、720p 原画角羽化无损去水印（Clean Base Patch）、本地分块 4K 超分、HTML/GSAP 50/60fps 动效包与音愿工坊节拍联动。",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

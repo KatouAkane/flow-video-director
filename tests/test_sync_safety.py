@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 
 from support import ROOT
@@ -1704,6 +1705,238 @@ class SyncPluginSafetyTests(unittest.TestCase):
             self.assertEqual(res_t1e.returncode, 0, res_t1e.stdout + res_t1e.stderr)
             self.assertEqual(json.loads((td6 / "plugin.json").read_text(encoding="utf-8"))["version"], "0.2.0-new")
             self.assertEqual(list(dp6.glob(".flow-video-director.*")), [])
+
+    def _watched_mirror(self, root, handles):
+        source = root / "source"
+        target = root / "plugins" / "flow-video-director"
+        _build_mock_source(source)
+        _build_old_mirror(target)
+        for base, version in ((source, "new"), (target, "old")):
+            (base / "skills/flow-director").mkdir()
+            (base / "skills/flow-director/SKILL.md").write_bytes(version.encode())
+            (base / "rules").mkdir(exist_ok=True)
+            (base / "rules/AGENTS.md").write_bytes(version.encode())
+        (target / "skills/flow-director/old_only.py").write_bytes(b"old")
+        (source / "skills/flow-director/new_only.py").write_bytes(b"new")
+        for name in ("", "skills", "skills/flow-director", "rules"):
+            handles.callback(_win_close_handle, _win_open_handle(
+                target / name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS))
+        return source / "sync-plugin.ps1", target
+
+    @staticmethod
+    def _tree(root):
+        return {p.relative_to(root): p.read_bytes() if p.is_file() else None
+                for p in root.rglob("*")}
+
+    def _assert_leaf_upgrade(self, script, target):
+        self.assertEqual(json.loads((target / "plugin.json").read_bytes())["version"], "0.2.0-new")
+        expected = {p: data for p, data in self._tree(script.parent).items()
+                    if p.parts[0] not in {".git", "tests", "sync-plugin.ps1", "SENTINEL.txt"}
+                    and "__pycache__" not in p.parts}
+        self.assertEqual(self._tree(target), expected)
+        self.assertEqual(list(target.parent.iterdir()), [target])
+
+    def test_recursive_watched_subdirs_tier3_hotsync_and_obsolete_file_pruning(self):
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as handles:
+            script, target = self._watched_mirror(Path(tmp), handles)
+            before = self._tree(target.parent)
+            dry = _run_sync(script, target, dry_run=True)
+            self.assertEqual(dry.returncode, 0, dry.stderr)
+            self.assertEqual(self._tree(target.parent), before)
+            result = _run_sync(script, target)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Tier-3 leaf sync", result.stdout)
+            self._assert_leaf_upgrade(script, target)
+
+    def test_tier3_locked_leaf_file_rolls_back_cleanly_while_subdirs_watched(self):
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as handles:
+            script, target = self._watched_mirror(Path(tmp), handles)
+            before = self._tree(target)
+            leaf = Path("skills/flow-director/SKILL.md")
+            lock = _win_open_handle(target / leaf, GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING)
+            try:
+                result = _run_sync(script, target)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Tier-3 leaf sync", result.stdout)
+                self.assertEqual(self._tree(target), before)
+                self.assertEqual(list(target.parent.iterdir()), [target])
+            finally:
+                _win_close_handle(lock)
+
+            held = []
+            stop = threading.Event()
+
+            def lock_stage():
+                while not stop.wait(0.002):
+                    for stage in target.parent.glob(".flow-video-director.stage.*"):
+                        if (stage / leaf).is_file():
+                            try:
+                                held.append(_win_open_handle(stage / leaf, GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING))
+                                return
+                            except OSError:
+                                continue  # Copy-Item may still hold the writer.
+
+            watcher = threading.Thread(target=lock_stage)
+            watcher.start()
+            try:
+                result = _run_sync(script, target)
+                self.assertTrue(held)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Tier-3 leaf sync", result.stdout)
+                self.assertEqual(self._tree(target), before)
+                self.assertFalse(list(target.parent.glob(".flow-video-director.backup.*")))
+                tx = json.loads((target.parent / ".flow-video-director.tx.json").read_bytes())
+                self.assertEqual(tx["phase"], "cleanup_pending")
+                self.assertEqual((Path(tx["staleStages"][0]) / leaf).read_bytes(), b"new")
+            finally:
+                stop.set()
+                watcher.join()
+                for handle in held:
+                    _win_close_handle(handle)
+            # A junction planted after the lock failure must block deferred cleanup.
+            stale = Path(tx["staleStages"][0])
+            outside = Path(tmp) / "external"
+            outside.mkdir()
+            sentinel = outside / "keep"
+            sentinel.write_bytes(b"SAFE")
+            link = stale / "junction"
+            _mk_junction(link, outside)
+            try:
+                self._assert_recovery_refused(script, target)
+                self.assertEqual(sentinel.read_bytes(), b"SAFE")
+            finally:
+                link.rmdir()
+            retry = _run_sync(script, target)
+            self.assertEqual(retry.returncode, 0, retry.stderr)
+            self._assert_leaf_upgrade(script, target)
+
+    def test_tier3_interrupted_journal_recovery_and_locked_rollback_retry(self):
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as handles:
+            script, target, stage, backup, state = self._empty_origin_fixture(
+                Path(tmp), "tier3", "tier3_installing")
+            _build_old_mirror(backup)
+            leaf = Path("skills/flow-director/SKILL.md")
+            for base, payload in ((backup, b"OLD"), (target, b"NEW")):
+                (base / leaf.parent).mkdir(parents=True)
+                (base / leaf).write_bytes(payload)
+            (stage / "plugin.json").rename(target / "plugin.json")
+            originals = [p.as_posix() for p, data in self._tree(backup).items() if data is not None]
+            state.update(targetWasEmpty=False, originalEntries=[p.name for p in backup.iterdir()],
+                         originalFiles=originals, originalDirs=["skills", leaf.parent.as_posix()],
+                         backedUpFiles=originals, installedFiles=["plugin.json", leaf.as_posix()])
+            tx = target.parent / ".flow-video-director.tx.json"
+            tx.write_text(json.dumps(state), encoding="utf-8")
+            for directory in (target, target / "skills"):
+                handles.callback(_win_close_handle, _win_open_handle(
+                    directory, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS))
+            before = self._tree(target.parent)
+            dry = _run_sync(script, target, dry_run=True)
+            self.assertEqual(dry.returncode, 0, dry.stderr)
+            self.assertIn("[DRY RUN] Pending recovery detected: tier3_rollback", dry.stdout)
+            self.assertEqual(self._tree(target.parent), before)
+            lock = _win_open_handle(target / leaf, GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING)
+            try:
+                result = _run_sync(script, target)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("[SYNC ROLLBACK INCOMPLETE]", result.stderr)
+                pending = json.loads(tx.read_bytes())
+                self.assertEqual(pending["phase"], "tier3_rollback_incomplete")
+                self.assertEqual(pending["unrestoredFiles"], [str(leaf)])
+                self.assertEqual((backup / leaf).read_bytes(), b"OLD")
+                self.assertEqual((target / leaf).read_bytes(), b"NEW")
+                self.assertEqual(json.loads((target / "plugin.json").read_bytes())["version"], "0.1.0-old")
+                self.assertIn("plugin.json", pending["restoredFiles"])
+            finally:
+                _win_close_handle(lock)
+            retry = _run_sync(script, target)
+            self.assertEqual(retry.returncode, 0, retry.stderr)
+            self.assertIn("Recovering interrupted Tier-3", retry.stdout)
+            self.assertIn("Tier-3 leaf sync", retry.stdout)
+            self._assert_leaf_upgrade(script, target)
+
+    def test_tier3_verifying_protects_user_files_and_finalizes_complete_mirror(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script, target, stage, _, state = self._empty_origin_fixture(
+                Path(tmp), "tier3", "tier3_verifying")
+            stage.rename(target)
+            files = [str(p) for p, data in self._tree(target).items() if data is not None]
+            state.update(targetWasEmpty=True, originalEntries=[], originalFiles=[], originalDirs=[],
+                         backedUpFiles=[], installedFiles=files)
+            (target.parent / ".flow-video-director.tx.json").write_text(json.dumps(state), encoding="utf-8")
+            for name in ("user_doc.txt", "skills/user_doc.txt"):
+                (target / name).write_bytes(b"KEEP")
+                self._assert_recovery_refused(script, target)
+                (target / name).unlink()
+            dry = _run_sync(script, target, dry_run=True)
+            self.assertEqual(dry.returncode, 0, dry.stderr)
+            self.assertIn("tier3_finalize_completed", dry.stdout)
+            result = _run_sync(script, target)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Verified completed Tier-3", result.stdout)
+            self._assert_leaf_upgrade(script, target)
+
+    def test_tier3_watched_directory_conflict_and_harmless_empty_shell(self):
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as handles:
+            script, target = self._watched_mirror(Path(tmp), handles)
+            old = target / "skills/obsolete"
+            old.mkdir()
+            (old / "old.txt").write_bytes(b"KEEP")
+            handles.callback(_win_close_handle, _win_open_handle(
+                old, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS))
+            before = self._tree(target)
+            conflict = script.parent / "skills/obsolete"
+            conflict.write_bytes(b"new leaf")
+            result = _run_sync(script, target)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("blocks installing", result.stderr)
+            self.assertEqual(self._tree(target), before)
+            self.assertEqual(list(target.parent.iterdir()), [target])
+            conflict.unlink()
+            retry = _run_sync(script, target)
+            self.assertEqual(retry.returncode, 0, retry.stderr)
+            self.assertEqual(list(old.iterdir()), [])
+            self.assertEqual((target / "skills/flow-director/SKILL.md").read_bytes(), b"new")
+            self.assertEqual(list(target.parent.iterdir()), [target])
+
+    def test_tier3_recovery_refuses_unsafe_paths_and_junctions_before_mutation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script, target, stage, backup, state = self._empty_origin_fixture(
+                Path(tmp), "tier3", "tier3_backing_up")
+            _build_old_mirror(target)
+            state.update(targetWasEmpty=False, originalEntries=[p.name for p in target.iterdir()],
+                         originalFiles=["plugin.json", "README.md", "skills/old_only.txt"],
+                         originalDirs=["skills"], backedUpFiles=["plugin.json"], installedFiles=[])
+            tx = target.parent / ".flow-video-director.tx.json"
+            interrupted = dict(state, phase="tier3_installing")
+            tx.write_text(json.dumps(interrupted), encoding="utf-8")
+            backup.rmdir()
+            self._assert_recovery_refused(script, target)
+            backup.mkdir()
+            for field, value in (("installedFiles", ["skills/../README.md"]),
+                                 ("originalDirs", ["skills//nested"]),
+                                 ("restoredFiles", [None]), ("backedUpFiles", ["C:/outside"])):
+                with self.subTest(field=field):
+                    tx.write_text(json.dumps({**state, field: value}), encoding="utf-8")
+                    self._assert_recovery_refused(script, target)
+            tx.write_text(json.dumps(state), encoding="utf-8")
+            outside = Path(tmp) / "outside"
+            outside.mkdir()
+            sentinel = outside / "keep"
+            sentinel.write_bytes(b"SAFE")
+            for base in (target / "skills", stage / "skills", backup):
+                link = base / "junction"
+                _mk_junction(link, outside)
+                try:
+                    self._assert_recovery_refused(script, target)
+                    self.assertEqual(sentinel.read_bytes(), b"SAFE")
+                finally:
+                    link.rmdir()
+            result = _run_sync(script, target)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self._assert_leaf_upgrade(script, target)
 
     def _empty_origin_fixture(self, root, tier, phase):
         source = root / "source" / "flow-video-director"
