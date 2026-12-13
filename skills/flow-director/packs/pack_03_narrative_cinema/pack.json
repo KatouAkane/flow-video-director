@@ -1,0 +1,61 @@
+{
+  "pack_id": "pack_03_narrative_cinema",
+  "name": "Last Ferry · Narrative Cinema",
+  "display_name_zh": "末班渡船 · 电影叙事字卡",
+  "version": "0.1.0",
+  "license": "MIT",
+  "license_file": "LICENSE",
+  "entry": "index.html",
+  "default_fps": 50,
+  "duration_sec": 7.5,
+  "default_aspect_ratio": "16:9",
+  "supported_aspect_ratios": [
+    "16:9",
+    "9:16",
+    "1:1"
+  ],
+  "external_network_dependencies": false,
+  "deterministic_api": {
+    "seek": "window.__seekFrame(frame, fps)",
+    "configure": "window.__configure(config)",
+    "render_mode": "window.__setRenderMode(enabled)",
+    "meta": "window.__getTimelineMeta()"
+  },
+  "scenes": [
+    {
+      "id": "act_prelude",
+      "label": "Act Prelude",
+      "start_sec": 0,
+      "end_sec": 2.5
+    },
+    {
+      "id": "character_plate",
+      "label": "Character Plate",
+      "start_sec": 2.5,
+      "end_sec": 5.2
+    },
+    {
+      "id": "credits_outro",
+      "label": "Cinema Credits",
+      "start_sec": 5.2,
+      "end_sec": 7.5
+    }
+  ],
+  "defaults": {
+    "headline": "末班渡船",
+    "subline": "北岸渡口　·　清晨 05:12",
+    "characterName": "林　遥",
+    "characterRole": "北岸的守灯人",
+    "quoteLine": "雾散以前，船还会回来吗？",
+    "paletteHex": [
+      "#374651",
+      "#B58B57",
+      "#D9C7A3"
+    ],
+    "directorCredit": "林间映画",
+    "musicCredit": "音愿工坊",
+    "colophon": "潮路文库",
+    "accentHex": "#DBB77D",
+    "aspectRatio": "16:9"
+  }
+}

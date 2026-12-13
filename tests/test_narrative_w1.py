@@ -339,6 +339,9 @@ class JobTests(unittest.TestCase):
         self.assertEqual(studio.load(self.source)["shots"][2]["start_ref_image"], "work/relays/S02_tail.png")
 
     def test_render_pack_mock_transport_real_mp4(self):
+        # This transport emulates pack_02 independently of the current sample opener.
+        self.server.studio.plan["shots"][0]["motion_pack"] = "pack_02_product_launch"
+        studio.dump(self.source, self.server.studio.plan)
         capture = CaptureTransport()
         with patch.object(pack_renderer, "browser_transport", return_value=nullcontext(capture)):
             result = self.wait_job(self.request("/api/job", dict(action="render-pack", shot_id="S01"), 202))

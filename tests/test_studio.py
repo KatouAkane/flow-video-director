@@ -1,4 +1,5 @@
 import json
+import os
 from contextlib import closing
 import re
 import tempfile
@@ -66,6 +67,81 @@ class StudioTests(unittest.TestCase):
             self.server.studio.path("..", "unrelated")
         with self.assertRaises(ValueError):
             studio_server.Studio(self.source, self.root / "subdir")
+
+    def test_start_artwork_uses_studio_path_guards(self):
+        plan = example("narrative_cut")
+        plan["shots"][1]["start_ref_image"] = "base.png"
+        studio_server.dump(self.source, plan)
+        studio = studio_server.Studio(self.source, self.root)
+        self.assertIn("data:image/jpeg;base64,", studio.page())
+        for invalid in ("//invalid/share/frame.png", "frame.png:stream", "CON"):
+            studio.plan["shots"][1]["start_ref_image"] = invalid
+            with self.assertRaisesRegex(ValueError, "Invalid local input"):
+                studio.page()
+
+    def test_readonly_media_variants_and_freshness(self):
+        url = "/api/media?shot_id=W01_loop"
+        raw = self.root / "inbox/W01_loop.mp4"
+        processed = self.root / "work/processed/W01_loop.mp4"
+        for path in (raw, processed):
+            path.parent.mkdir(parents=True)
+        raw.write_bytes(b"raw")
+        self.request(url + "&variant=processed", status=404)
+        self.request(url + "&variant=unknown", status=400)
+        processed.write_bytes(b"processed")
+        stamp = raw.stat().st_mtime_ns
+        for delta in (-1000000, 0, 1000000):
+            os.utime(processed, ns=(stamp, stamp + delta))
+            expected = b"processed" if delta >= 0 else b"raw"
+            self.assertEqual(self.request(url), expected)
+            self.assertEqual(self.request(url + "&variant=auto"), expected)
+            self.assertEqual(self.request(url + "&variant=raw"), b"raw")
+            self.assertEqual(self.request("/api/state")["shots"][0]["processed"], delta >= 0)
+            if delta >= 0:
+                self.assertEqual(self.request(url + "&variant=processed"), expected)
+            else:
+                self.request(url + "&variant=processed", status=404)
+        raw.unlink()
+        self.request(url, status=404)
+        self.request(url + "&variant=processed", status=404)
+
+    def test_relay_and_making_of_are_scoped(self):
+        self.request("/api/relay?shot_id=..%2Fplan", status=400)
+        for url, name, mime in (("/api/relay?shot_id=W01_loop", "work/relays/W01_loop_tail.png", "image/png"),
+                                ("/api/making-of", "output/making_of.mp4", "video/mp4")):
+            self.request(url, status=404)
+            path = self.root / name
+            path.parent.mkdir(parents=True)
+            path.write_bytes(name.encode())
+            self.request(url, status=403, **{"X-Flow-Token": ""})
+            with closing(HTTPConnection(*self.server.server_address, timeout=5)) as conn:
+                conn.request("GET", url, headers={"X-Flow-Token": self.token})
+                response = conn.getresponse()
+                self.assertEqual(response.getheader("Content-Type"), mime)
+                self.assertEqual(response.read(), name.encode())
+
+    def test_state_and_render_share_declared_character_palette(self):
+        plan = example("narrative_cut")
+        plan["ecosystem_links"] = {"bunko_visual_dna_json": "dna.json", "bunko_character_id": "default"}
+        plan["shots"][0].update(character_id="lin", subtitle_line="北岸")
+        studio_server.dump(self.source, plan)
+        self.server.studio = studio_server.Studio(self.source, self.root)
+        self.token = self.server.studio.token
+        dna = self.root / "dna.json"
+        self.assertEqual(self.request("/api/state")["shots"][0]["palette_hex"], {})
+        dna.write_text("{", encoding="utf-8")
+        self.assertEqual(self.request("/api/state")["shots"][0]["palette_hex"], {})
+        studio_server.dump(dna, {"characters": {"lin": {"locked_ref_image": "base.png",
+            "palette_hex": {"coat": "#336699", "invalid": "url(bad)"}}}})
+        self.assertEqual(self.request("/api/state")["shots"][0]["palette_hex"], {"coat": "#336699"})
+        with patch.object(studio_server.pack_renderer, "render_pack", return_value={"output": "S01.mp4"}) as render:
+            self.server.studio.update("render-pack", {"shot_id": "S01"})
+        self.assertEqual(render.call_args.args[0], "pack_03_narrative_cinema")
+        cfg = render.call_args.kwargs["config"]
+        self.assertEqual(cfg["paletteHex"], {"coat": "#336699"})
+        self.assertEqual(cfg["quoteLine"], "北岸")
+        self.assertEqual(cfg["characterName"], "lin")
+        self.assertEqual(cfg["subline"], "渡口 · 05:12")
 
     def test_repeated_rejected_posts_deliver_complete_json(self):
         cases = [

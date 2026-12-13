@@ -1,6 +1,7 @@
 """Local-only Studio. The browser selects actions and shot IDs, never filesystem paths."""
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -105,7 +106,7 @@ class Studio:
 
     def page(self):
         for shot in self.plan["shots"]:
-            if ref := shot.get("clean_base_image"):
+            if ref := shot.get("clean_base_image") or shot.get("start_ref_image"):
                 fast_assembler.readonly_input(self.root, ref, [ref], require_external=False)
         return board_page(self.plan, quote_gate.estimate_quote(self.plan), self.source, self.root, self.token)
 
@@ -118,6 +119,41 @@ class Studio:
     def media(self, sid):
         return self.path("inbox", self.shot(sid)["shot_id"] + ".mp4")
 
+    def fresh_processed(self, sid, raw):
+        path = self.path("work", "processed", sid + ".mp4")
+        if raw.is_file() and path.is_file() and path.stat().st_mtime_ns >= raw.stat().st_mtime_ns:
+            return path
+        return None
+
+    def preview_media(self, sid, variant):
+        raw = self.media(sid)
+        if variant == "raw":
+            return raw
+        if variant not in ("auto", "processed"):
+            raise ValueError("Unknown media variant")
+        processed = self.fresh_processed(sid, raw)
+        if variant == "processed" and not processed:
+            raise FileNotFoundError("Processed video missing or stale")
+        return processed or raw
+
+    def character(self, shot):
+        links = self.plan.get("ecosystem_links", {})
+        character = shot.get("character_id") or links.get("bunko_character_id")
+        dna = links.get("bunko_visual_dna_json")
+        if not dna or not character:
+            return character, {}
+        try:
+            path = fast_assembler.readonly_input(self.root, dna, [dna])
+            # Only read the declared DNA file. No need to resolve its image path.
+            info = quote_gate.resolve_bunko_visual_dna(path, character, reference_resolver=lambda _, ref: ref)
+        except (OSError, ValueError, RecursionError):
+            return character, {}
+        palette = info["palette_hex"]
+        if not isinstance(palette, dict):
+            return character, {}
+        return character, {k: v for k, v in palette.items()
+                           if isinstance(v, str) and re.fullmatch(r"#[a-fA-F0-9]{6}", v)}
+
     def reports(self, sid):
         return (self.path("qa", sid + ".frames.json"), self.path("qa", sid + ".audio.json"),
                 self.path("qa", sid + "_contact_sheet.jpg"))
@@ -127,16 +163,20 @@ class Studio:
         for shot in self.plan["shots"]:
             sid = shot["shot_id"]
             media = self.media(sid)
-            processed = self.path("work", "processed", sid + ".mp4")
+            processed = self.fresh_processed(sid, media)
             tail = self.path("work", "relays", sid + "_tail.png")
-            item = dict(shot_id=sid, inbox=media.is_file(), processed=False,
+            character, palette = self.character(shot)
+            item = dict(shot_id=sid, inbox=media.is_file(), processed=bool(processed),
+                        character_id=character, palette_hex=palette,
+                        can_patch=bool(shot.get("clean_base_image") and shot.get("watermark_box_norm")),
                         relay_tail=tail.is_file(), arc_anchor_norm=shot.get("arc_anchor_norm"))
             if item["inbox"]:
                 f, a, sheet = self.reports(sid)
                 info = media.stat()
                 at = info.st_mtime_ns
-                item["processed"] = processed.is_file() and processed.stat().st_mtime_ns >= at
                 item["media_key"] = f"{at}:{info.st_size}"
+                if processed:
+                    item["media_key"] += f":{processed.stat().st_mtime_ns}"
                 if all(p.is_file() and p.stat().st_mtime_ns >= at for p in (f, a, sheet)):
                     item["qa"] = dict(frames=load(f), audio=load(a))
             shots.append(item)
@@ -264,8 +304,10 @@ class Studio:
             if pack not in pack_renderer.PACK_IDS or shot["kind"] != "code_motion_card":
                 raise ValueError("Expected a code_motion_card with a supported motion pack")
             rate = fps if fps in (50, 60) else 50
+            character, palette = self.character(shot)
+            config = pack_renderer.shot_config(dict(shot, character_id=character, palette_hex=palette))
             result = pack_renderer.render_pack(pack, self.media(sid), fps=rate, aspect_ratio=plan["aspect_ratio"],
-                                               frames=round(rate*shot["duration_sec"]), config=pack_renderer.shot_config(shot))
+                                               frames=round(rate*shot["duration_sec"]), config=config)
             return dict(result, path=result["output"])
         if action == "arc-lock":
             size = quote_gate.NATIVE_720P_SIZES[plan["aspect_ratio"]]
@@ -385,16 +427,22 @@ class StudioHandler(BaseHTTPRequestHandler):
                 return self.send_json(studio.job(parse_qs(url.query).get("job_id", [None])[0]))
             if url.path == "/api/state":
                 return self.send_json(studio.state())
-            if url.path in ("/api/media", "/api/sheet", "/api/preview"):
-                if url.path == "/api/preview":
-                    path = studio.path("output", "preview.mp4")
+            if url.path in ("/api/media", "/api/sheet", "/api/relay", "/api/preview", "/api/making-of"):
+                mime = "video/mp4"
+                if url.path in ("/api/preview", "/api/making-of"):
+                    path = studio.path("output", "preview.mp4" if url.path == "/api/preview" else "making_of.mp4")
                 else:
-                    sid = parse_qs(url.query).get("shot_id", [""])[0]
+                    query = parse_qs(url.query, keep_blank_values=True)
+                    sid = query.get("shot_id", [""])[0]
                     studio.shot(sid)
-                    path = studio.media(sid) if url.path == "/api/media" else studio.reports(sid)[2]
+                    if url.path == "/api/relay":
+                        path, mime = studio.path("work", "relays", sid + "_tail.png"), "image/png"
+                    elif url.path == "/api/sheet":
+                        path, mime = studio.reports(sid)[2], "image/jpeg"
+                    else:
+                        path = studio.preview_media(sid, query.get("variant", ["auto"])[0])
                 with path.open("rb") as stream:
-                    mime = "image/jpeg" if url.path == "/api/sheet" else "video/mp4"
-                    self.headers_for(200, mime, path.stat().st_size)
+                    self.headers_for(200, mime, os.fstat(stream.fileno()).st_size)
                     shutil.copyfileobj(stream, self.wfile)
                 return
         elif url.path in ("/api/job", "/api/qa", "/api/watermark", "/api/approve",

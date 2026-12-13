@@ -10,8 +10,10 @@ from PIL import Image
 
 if __package__:
     from . import quote_gate as gate
+    from .pack_renderer import PACK_IDS
 else:
     import quote_gate as gate
+    from pack_renderer import PACK_IDS
 
 
 def esc(value):
@@ -83,10 +85,11 @@ def timeline(shots):
       <div>FX</div><div class="track">{''.join(tracks)}</div></nav>"""
 
 
-def monitor(plan, shot, base, studio):
+def monitor(plan, shot, base, studio, index=None):
     w, h = gate.NATIVE_720P_SIZES[plan["aspect_ratio"]]
     ref = shot.get("clean_base_image")
-    path = base / ref if ref else None
+    artwork = ref or shot.get("start_ref_image")
+    path = base / artwork if artwork else None
     if path and (not studio or path.resolve().is_relative_to(base)) and path.is_file():
         with Image.open(path) as image:
             image.thumbnail((1280, 1280), Image.Resampling.LANCZOS)
@@ -114,21 +117,85 @@ def monitor(plan, shot, base, studio):
        <button data-copy=".coordinates" title="复制坐标">{icon('copy')}</button>
        <button data-reset title="重置水印框">{icon('reset')}</button>
        <button data-save class="live">{icon('save')}保存</button></div>"""
-    return f"""<section class="monitor"><div class="rail">
+    arc = plan["mode"] == "narrative_cut" or "arc_anchor_norm" in shot or "relay_from_prev_tail" in shot
+    modes = onion = ""
+    if arc:
+        config = plan.get("narrative_arc_lock", {})
+        target = config.get("target_anchor_norm", [.5, .382])
+        source = shot.get("arc_anchor_norm", target)
+        overlay_attrs = (overlay_attrs.replace('aria-hidden="true"', '') +
+                         f' data-target="{json.dumps(target)}" data-anchor="{json.dumps(source)}"'
+                         f' data-max-zoom="{config.get("max_zoom", 1.14)}"')
+        shapes += """<g class="arc">
+          <rect class="crop"/><path class="target" d="M-52 0H52M0 -52V52"/>
+          <circle class="pin" r="11"/></g>"""
+        patch = '<button data-hud="patch" aria-pressed="false">水印框</button>' if needs_watermark_hud else ''
+        modes = f"""<div class="rail modes"><span>HUD</span>{patch}
+          <button data-hud="arc" aria-pressed="true">弧顶靶心</button>
+          <button data-hud="play" aria-pressed="false" hidden>播放控制</button></div>"""
+        tools += f"""<div class="rail arc-tools">
+          <code class="anchor-readout"></code><button data-arc-save class="live">{icon('save')}保存弧顶</button></div>"""
+        if index is None:
+            index = next((i for i, s in enumerate(plan["shots"]) if s["shot_id"] == shot["shot_id"]), 0)
+        if index > 0:
+            onion = '<img class="onion-skin" hidden alt="前镜叠影" draggable="false">'
+            tools += """<div class="rail onion-tools">
+              <button data-onion aria-pressed="false">前镜洋葱皮</button>
+              <input data-opacity type="range" min="0" max="75" value="38" aria-label="叠影透明度">
+              <output>38%</output><span class="onion-source"></span></div>"""
+    return f"""<section class="monitor" data-mode="{'arc' if arc else 'patch'}"><div class="rail">
        <span class="eyebrow">MONITOR</span><span>{w} × {h}</span>
+       <span class="ready" hidden>后期片已就绪</span>
        <button data-switch hidden>查看视频</button><button data-sheet hidden>接触表</button></div>
+       <div class="rail variants" hidden><button data-variant="processed">后期片</button>
+       <button data-variant="raw">原始片</button></div>{modes}
        <div class="bezel"><div class="screen" style="--ratio:{w/h}">
        {preview}
+       <video controls playsinline hidden></video>{onion}
        <svg class="overlay" viewBox="0 0 {w} {h}" {overlay_attrs}>
          <path class="corners" d="M16 52V16H52 M{w-52} 16h36v36 M16 {h-52}v36h36 M{w-52} {h-16}h36v-36"/>
          <path class="reticle" d="M{w//2-10} {h//2}h20m-10 -10v20"/>
          {shapes}
-       </svg></div><video controls playsinline hidden></video></div>
+       </svg></div></div>
        {tools}</section>"""
+
+
+def continuity(plan, shot, pack):
+    tags = []
+    if shot.get("motion_pack") or shot["kind"] == "code_motion_card":
+        tags.append(f'<span>{esc(pack)}</span>')
+    character = shot.get("character_id") or plan.get("ecosystem_links", {}).get("bunko_character_id")
+    if character:
+        tags.append(f'<span>{esc(character)} <b class="palette"></b></span>')
+    lead = shot.get("audio_lead_sec", 0)
+    if lead:
+        tags.append(f'<span class="cut">{"J" if lead < 0 else "L"}-Cut {lead:+.2f}s</span>')
+    if shot.get("relay_from_prev_tail"):
+        tags.append('<span class="relay">前镜尾帧接力</span>')
+    return "".join(tags)
+
+
+def post_tools(shot, pack):
+    kind = shot["kind"]
+    buttons = []
+    if kind.startswith("flow_") or kind == "colab_3d_v2v_shot":
+        if shot.get("clean_base_image"):
+            hidden = "" if "watermark_box_norm" in shot else " hidden"
+            buttons.append(f'<button data-job="clean-patch"{hidden} disabled>Gate 3 去水印</button>')
+        if kind == "flow_loop_wallpaper":
+            buttons.append('<button data-job="close-loop" disabled>无缝闭合</button>')
+        buttons.append('<button data-job="extract-tail" disabled>提尾帧接力</button>')
+    elif kind == "code_motion_card" and pack in PACK_IDS:
+        buttons.append('<button data-job="render-pack">直渲动效入箱</button>')
+    return f'<div class="rail live post">{"".join(buttons)}</div>' if buttons else ""
 
 
 def card(plan, shot, i, base, studio):
     sid, kind = esc(shot["shot_id"]), shot["kind"]
+    pack = shot.get("motion_pack") or plan.get("motion_pack", "fast_ffmpeg")
+    subtitle = shot.get("subtitle_line")
+    track = (f'<div class="subtitle"><b>SRT</b> 外挂字幕轨 · 不进视频模型'
+             f'<p>{esc(subtitle)}</p></div>' if subtitle else "")
     is_flow = kind.startswith("flow_")
     if is_flow or shot.get("prompt_5block"):
         target = plan.get("narrative_arc_lock", {}).get("target_anchor_norm", (.5, .382))
@@ -138,23 +205,25 @@ def card(plan, shot, i, base, studio):
         blocks = [("Shot Type", f"{kind} · Static 4K / Code Motion Card — do NOT send to video model"),
                   ("Headline", typo.get("headline") or shot.get("clean_base_image", "")),
                   ("Subline", typo.get("subline", "—")), ("Accent Hex", typo.get("accent_hex", "—")),
-                  ("Motion Pack", plan.get("motion_pack", "fast_ffmpeg"))]
+                  ("Motion Pack", pack)]
     prompt = "\n".join(f"{key}: {value}" for key, value in blocks)
     panels = "".join(f'<div><dt>{n:02}　{esc(k)}</dt><dd>{esc(v)}</dd></div>'
                      for n, (k, v) in enumerate(blocks, 1))
     return f"""<article id="shot-{i}" class="panel {kind}" data-shot-card="{sid}">
       <header><i></i><span class="number">{i:02}</span><h2>{sid}</h2>
       <code class="push">inbox/{sid}.mp4</code></header>
-      <div class="split">{monitor(plan,shot,base,studio)}
+      <div class="split">{monitor(plan,shot,base,studio,i-1)}
       <section class="inspector"><div class="spec"><span>{kind}</span>
       <span>{shot['duration_sec']:g} s</span><span>×{shot.get('candidates_multiplier',1)}</span>
       <span>{esc(shot.get('texture_class','general'))}</span>
       <span>{esc(shot.get('native_download_res',shot.get('image_model','local')))}</span>
       {'<span title="lock_same_first_last_frame">首尾同帧锁死</span>' if shot.get('lock_same_first_last_frame') else ''}
-      </div><button data-expand aria-expanded="false" aria-controls="blocks-{i}">展开 5 段指令</button>
+      {continuity(plan,shot,pack)}</div>{track}
+      <button data-expand aria-expanded="false" aria-controls="blocks-{i}">展开 5 段指令</button>
       <dl id="blocks-{i}">{panels}</dl><pre hidden class="prompt-code">{esc(prompt)}</pre>
       <div class="qa" hidden><svg viewBox="0 0 500 52" preserveAspectRatio="none" aria-label="逐帧位移与截尾窗">
         <rect height="52"/><polyline/></svg><div class="readings"></div><div class="purity"></div></div>
+      {post_tools(shot,pack)}
       <footer><button data-copy-btn class="primary">{icon('copy')}复制 Prompt</button>
       <button data-audit class="live" disabled>{icon('wave')}Gate 2 质检</button>
       <label class="push"><input type="checkbox" data-done-check>{icon('tick')}已下载归档</label></footer>
@@ -220,12 +289,15 @@ def board_page(plan, quote, plan_path, project_dir, token=""):
 {timeline(shots)}{ledger(plan,quote)}
 <header class="section"><h2>分镜审片</h2><span class="eyebrow">SHOT LIST</span>
 <span class="push" id="inbox"></span></header><div id="shots">{cards}</div></main>
-<aside><div class="dock"><span class="eyebrow">MASTER <b>/</b> 交付</span>
+<aside><div id="job-bar" role="status" hidden><span></span>
+<progress max="100" value="0" aria-label="任务进度"></progress><output></output></div>
+<div class="dock"><span class="eyebrow">MASTER <b>/</b> 交付</span>
 <div class="offline"><button data-copy="#commands">{icon('copy')}复制 CLI 流水线</button>
 <button data-open>查看命令</button></div>
 <div class="live"><button data-action="approve" class="primary" {'disabled' if approved else ''}>{icon('tick')}批准 Gate 0 报价</button>
 <button data-action="preview">{icon('play')}2s 极速预览</button>
 <button data-action="assemble">{icon('export')}{esc(res_label)} NVENC 正式合片</button>
+<button data-action="making-of">{icon('view')}分屏花絮</button>
 <button data-action="export-draft">{icon('save')}导出剪映草稿</button></div></div></aside>
 <dialog id="modal" aria-labelledby="modal-title"><div class="modal-bar">
 <strong id="modal-title"></strong><button data-close aria-label="关闭">{icon('close')}</button></div>
@@ -241,12 +313,12 @@ CSS = """
  color-scheme:dark; --bg:#09090B; --panel:#111215; --slot:#060709; --glass:rgba(20,22,27,.86);
  --line:rgba(255,255,255,.08); --edge:inset 0 1px 0 rgba(255,255,255,.06);
  --text:#F4F4F5; --sub:#A1A1AA; --muted:#8E8E98; --amber:#F59E0B; --cyan:#38BDF8; --good:#10B981;
- --ink:#111215; --red:#ff776f; --mono:Consolas,"Cascadia Mono",monospace; --ease:140ms cubic-bezier(0.22, 1, 0.36, 1);
+ --ink:#111215; --violet:#A78BFA; --red:#ff776f; --mono:Consolas,"Cascadia Mono",monospace; --ease:140ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 :root[data-theme="light"] {
  color-scheme:light; --bg:#F5F4EF; --panel:#FFFFFF; --slot:#ECEAE3; --glass:rgba(255,255,255,.9);
  --line:#D6D3C9; --edge:inset 0 1px 0 white; --text:#141413; --sub:#44403C; --muted:#615d55;
- --amber:#B45309; --cyan:#0369A1; --good:#047857; --ink:white; --red:#b42318;
+ --amber:#B45309; --cyan:#0369A1; --good:#047857; --violet:#6D28D9; --ink:white; --red:#b42318;
 }
 *{box-sizing:border-box;font-variant-numeric:tabular-nums}
 body{margin:0;height:100dvh;display:flex;flex-direction:column;background:var(--bg);color:var(--text);
@@ -261,7 +333,8 @@ button{color:var(--text);background:var(--panel);border:1px solid var(--line);bo
  font:inherit;font-size:13px;font-weight:600;padding:7px 11px}
 button:hover:enabled,button[aria-pressed=true]{background-color:var(--slot);border-color:var(--amber);color:var(--amber)}
 button:active:enabled,label:active,summary:active{transform:translateY(1px)}
-button:disabled{opacity:.48;cursor:default}
+button:disabled{color:var(--muted);background:var(--panel);cursor:default}
+:root[data-theme="light"] button:is(:hover:enabled,[aria-pressed=true]){background-color:var(--panel)}
 :focus-visible{outline:2px solid var(--cyan);outline-offset:3px}
 .icon{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;flex:none}
 .primary{background:var(--amber);color:var(--ink);border-color:transparent}
@@ -296,10 +369,14 @@ main{flex:1;min-height:0;overflow:auto;scrollbar-color:var(--muted) var(--bg);
 .flow_loop_wallpaper,.flow_macro_video{--kind:var(--cyan)}
 .static_4k_brand{--kind:var(--amber)}
 .code_motion_card{--kind:var(--good)}
+.flow_narrative_video{--kind:var(--cyan)}
+.colab_3d_v2v_shot{--kind:var(--violet)}
 .cuts button{display:block;text-align:left;overflow:hidden;text-overflow:ellipsis;min-width:0;padding:7px 0;text-indent:10px;
  font:600 12px var(--mono);border:0;border-radius:3px;box-shadow:inset 0 2px var(--kind),inset -2px 0 var(--panel);
  background-color:color-mix(in srgb,var(--kind) 14%,var(--slot));color:var(--kind)}
 .cuts button:hover:enabled{background:var(--kind);color:var(--ink)}
+:root[data-theme="light"] .cuts button{background-color:var(--panel);color:var(--kind)}
+:root[data-theme="light"] .cuts button:hover{background-color:var(--kind);color:var(--ink)}
 .track span{height:7px;background:var(--kind);opacity:.5;box-shadow:inset -2px 0 var(--panel)}
 .track span:not(.code_motion_card){background:repeating-linear-gradient(120deg,var(--kind) 0 3px,transparent 3px 6px)}
 summary{padding:13px 18px;display:flex;align-items:center;gap:15px;font-weight:600}
@@ -346,9 +423,33 @@ article header i{margin:0}
 .bezel{display:grid;place-items:center;flex:1;min-height:235px;background:var(--slot);
  padding:10px;border:1px solid var(--line);border-radius:6px;box-shadow:inset 0 2px 10px #0003}
 .screen{position:relative;container-type:inline-size;width:min(100%,calc(400px * var(--ratio)));aspect-ratio:var(--ratio);overflow:hidden;
- background:radial-gradient(ellipse at 50% 25%,#24252a,#090a0b 80%);color:#fafafa}
+ background:radial-gradient(ellipse at 50% 25%,#24252a,#090a0b 80%) #090a0b;color:#fafafa}
 .screen img,.overlay,.placeholder{position:absolute;inset:0;width:100%;height:100%;user-select:none}
-.bezel video{width:100%;max-height:400px}
+.screen video{position:absolute;inset:0;width:100%;height:100%;background:#000}
+.screen.video>:is(.placeholder,img:not(.onion-skin)){display:none}
+.screen.video:not(.editing) .overlay,.monitor:not([data-mode=patch]) :is(.tools,.coords,.box,.ring,.fade),
+.monitor:not([data-mode=arc]) :is(.arc,.arc-tools),[data-mode=arc] .reticle{display:none}
+.onion-skin{pointer-events:none;opacity:.38}
+.onion-tools input{appearance:auto;width:clamp(74px,24%,130px);accent-color:var(--cyan)}
+.onion-tools output{min-width:3ch}
+.monitor[data-mode=arc] .overlay{pointer-events:auto;cursor:crosshair;touch-action:none}
+.arc{stroke:#38BDF8;stroke-width:3;filter:drop-shadow(0 1px 2px #000)}
+.target{stroke:#F59E0B;stroke-width:5;stroke-dasharray:11 5}
+.pin{fill:#38BDF8;stroke:#060709}
+.anchor-readout,.cut{color:var(--cyan)}
+.ready,.relay{color:var(--good);border:1px solid var(--line);padding:2px 6px;border-radius:12px}
+.palette i{height:11px;width:11px;margin:0 0 0 4px;border:1px solid var(--muted);vertical-align:middle}
+.spec span,.anchor-readout{overflow-wrap:anywhere}
+.subtitle{background:var(--slot);border-left:2px solid var(--violet);padding:8px 12px;margin-bottom:10px;font-size:12px;color:var(--sub)}
+.subtitle b{color:var(--violet);margin-right:6px}
+.subtitle p{color:var(--text);font-size:14px;overflow-wrap:anywhere;margin:4px 0 0;white-space:pre-wrap}
+.post{border-top:1px solid var(--line);margin-top:12px;padding-top:12px}
+#job-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 auto 7px;width:min(94%,850px);font:12px var(--mono)}
+#job-bar progress{flex:1;min-width:50px;accent-color:var(--good);height:8px}
+.dock div{flex-wrap:wrap;justify-content:center}
+.dock .eyebrow{white-space:nowrap}
+:root[data-theme="light"] :is(.top,.dock){background:var(--panel)}
+button,input,output,.rail,body,code,table{font-variant-numeric:tabular-nums}
 .placeholder{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;text-align:center;
  overflow-wrap:anywhere;padding:10%;background:linear-gradient(115deg,transparent 20%,#ffffff08 49%,transparent 50%)}
 .placeholder small,.placeholder span{font-size:11px;color:#c7c7cb}
@@ -403,7 +504,6 @@ dialog video{max-height:80vh}
  .grid .monitor{padding-bottom:0;border:0}
  .grid article header{flex-wrap:wrap;gap:6px}
  .grid .bezel{min-height:0}
- .grid .bezel video{max-height:245px}
 }
 @media(max-width:990px){
  .bar{width:96%}
@@ -538,7 +638,7 @@ function patchEditor(card,sid) {
     const pixels=area(ring)-area(fade);
     $('.ring-count',card).textContent=pixels?'环带 10 px · '+pixels+' px²':'无干净环带 · 0 px²';
     card.classList.toggle('invalid',!pixels);
-    $('[data-save]',card).disabled=!pixels;
+    $('[data-save]',card).disabled=busy || !pixels;
     $('.coordinates',card).textContent=JSON.stringify(box);
   }
   let committed=read(k,initial), start=null, draft=null;
@@ -549,7 +649,7 @@ function patchEditor(card,sid) {
       .map(n=>+Math.min(1,Math.max(0,n)).toFixed(6));
   }
   svg.onpointerdown=e=>{
-    if(!e.isPrimary || e.button!==0) return;
+    if(!e.isPrimary || e.button!==0 || $('.monitor',card).dataset.mode!=='patch') return;
     svg.setPointerCapture(e.pointerId);
     start=point(e);
   };
@@ -566,11 +666,109 @@ function patchEditor(card,sid) {
     if(draft) { committed=draft; store(k,committed); }
     start=draft=null;
   };
-  svg.onpointercancel=()=>{ start=draft=null; draw(committed); };
+  svg.onpointercancel=()=>{ if(start) { start=draft=null; draw(committed); } };
   $('[data-reset]',card).onclick=()=>{committed=initial; draw(initial); store(k,initial);};
   $('[data-save]',card).onclick=()=>run('watermark',{shot_id:sid,watermark_box_norm:committed},()=>{
     flash(sid+' 水印框已保存');
   });
+}
+
+function arcEditor(card,index) {
+  const svg=$('.overlay[data-anchor]',card);
+  if(!svg) return;
+  const {width:w,height:h}=svg.viewBox.baseVal;
+  const target=JSON.parse(svg.dataset.target), anchor=JSON.parse(svg.dataset.anchor);
+  const monitor=$('.monitor',card), video=$('video',card), screen=$('.screen',card);
+  const modes=all('[data-hud]',card);
+  function select(mode) {
+    monitor.dataset.mode=mode;
+    modes.forEach(b=>b.setAttribute('aria-pressed',b.dataset.hud===mode));
+    if(mode!=='play') video.pause();
+    video.controls=mode==='play';
+    screen.classList.toggle('editing',mode!=='play');
+    svg.setAttribute('aria-label',mode==='arc'?'拖拽定位主体弧顶':'拖拽框选水印区域');
+  }
+  modes.forEach(b=>b.onclick=()=>select(b.dataset.hud));
+  select('arc');
+  $('.target',svg).setAttribute('transform','translate('+target[0]*w+' '+target[1]*h+')');
+  // Mirror compute_arc_lock_transform, including round-to-even pixel boundaries.
+  const round=n=>n%1===.5 ? 2*Math.round((n-1)/2) : Math.round(n);
+  function draw() {
+    const zoom=Math.min(+svg.dataset.maxZoom,Math.max(1,...target.map((t,i)=>{
+      const s=anchor[i];
+      return s===t ? 1 : s<t ? t/s : (1-t)/(1-s);
+    })));
+    const crop=$('.crop',svg), pin=$('.pin',svg);
+    let limited=false;
+    [w,h].forEach((size,i)=>{
+      const full=round(size*zoom), delta=round(anchor[i]*full)-round(target[i]*size);
+      const origin=Math.max(0,Math.min(full-size,delta));
+      limited ||= origin!==delta;
+      crop.setAttribute(i?'y':'x',origin*size/full);
+      crop.setAttribute(i?'height':'width',size*size/full);
+      pin.setAttribute(i?'cy':'cx',anchor[i]*size);
+    });
+    const pair=p=>p.slice(0,2).map(n=>n.toFixed(3)).join(', ');
+    $('.anchor-readout',card).textContent='源 '+pair(anchor)+' · 目标 '+pair(target)+
+      ' · zoom '+zoom.toFixed(3)+'×'+(limited?' · 已达过扫上限':'');
+  }
+  draw();
+  function move(e) {
+    if(!e.isPrimary || monitor.dataset.mode!=='arc' || !svg.hasPointerCapture(e.pointerId)) return;
+    const p=new DOMPoint(e.clientX,e.clientY).matrixTransform(svg.getScreenCTM().inverse());
+    const norm=n=>+Math.min(1,Math.max(0,n)).toFixed(6);
+    anchor[0]=norm(p.x/w);
+    anchor[1]=norm(p.y/h);
+    draw();
+  }
+  svg.addEventListener('pointerdown',e=>{
+    if(!e.isPrimary || e.button!==0 || monitor.dataset.mode!=='arc') return;
+    svg.setPointerCapture(e.pointerId);
+    move(e);
+  });
+  svg.addEventListener('pointermove',move);
+  svg.addEventListener('pointerup',move);
+  $('[data-arc-save]',card).onclick=()=>run('arc-lock',{
+    shot_id:card.dataset.shotCard,arc_anchor_norm:anchor.slice()
+  },()=>flash(card.dataset.shotCard+' 弧顶已保存'));
+
+  const image=$('.onion-skin',card);
+  if(!image) return;
+  const previous=cards[index-1], toggle=$('[data-onion]',card), slider=$('[data-opacity]',card);
+  const source=$('.onion-source',card);
+  slider.oninput=()=>{
+    image.style.opacity=slider.value/100;
+    $('.onion-tools output',card).textContent=slider.value+'%';
+  };
+  slider.oninput();
+  toggle.onclick=async()=>{
+    if(!image.hidden) {
+      image.hidden=true;
+      toggle.setAttribute('aria-pressed','false');
+      source.textContent='';
+      return;
+    }
+    toggle.disabled=true;
+    try {
+      if(online && token && previous.dataset.relay==='true') {
+        await loadMedia(image,'relay',previous.dataset.shotCard);
+        await image.decode();
+        source.textContent='前镜净尾帧';
+      } else {
+        throw new Error('暂无前镜尾帧');
+      }
+    } catch(e) {
+      const ref=$('.screen img:not(.onion-skin)',previous);
+      if(!ref) return flash(e.message+' · 无可用参考原画');
+      if(image.src.startsWith('blob:')) URL.revokeObjectURL(image.src);
+      image.src=ref.src;
+      source.textContent='前镜参考原画';
+    } finally {
+      toggle.disabled=false;
+    }
+    image.hidden=false;
+    toggle.setAttribute('aria-pressed','true');
+  };
 }
 
 async function api(route,data,media=false) {
@@ -585,17 +783,53 @@ async function api(route,data,media=false) {
   return media ? res.blob() : res.json();
 }
 let busy=false;
-async function run(action,data,onSuccess) {
-  if(busy) return flash('当前任务仍在运行');
-  busy=true;
-  flash('正在处理 · '+action,0);
-  try { await onSuccess(await api(action,data)); }
-  catch(e){flash(e.message,8500);}
-  finally {busy=false;}
+const jobBar=$('#job-bar');
+const approved=$('[data-action="approve"]').disabled;
+function lockWrites(locked) {
+  busy=locked;
+  for(const b of all('[data-job],[data-action],[data-audit],[data-save],[data-arc-save]')) {
+    const card=b.closest('article');
+    const needsMedia=b.hasAttribute('data-audit') || (b.dataset.job && b.dataset.job!=='render-pack');
+    b.disabled=locked || (b.dataset.action==='approve' && approved) || (needsMedia && !card.dataset.mediaKey) ||
+      (b.hasAttribute('data-save') && card.classList.contains('invalid'));
+  }
 }
-async function loadMedia(target,kind,sid) {
-  const blob=await api(kind+(sid?'?shot_id='+encodeURIComponent(sid):''),null,true);
-  if(target.src) URL.revokeObjectURL(target.src);
+async function track(job) {
+  const start=performance.now();
+  jobBar.hidden=false;
+  do {
+    const pct=job.progress_pct ?? 0;
+    $('span',jobBar).textContent=job.action+' · '+(job.stage || 'queued');
+    $('progress',jobBar).value=pct;
+    $('output',jobBar).textContent=pct+'% · '+((performance.now()-start)/1000).toFixed(1)+' s';
+    jobBar.classList.toggle('bad',job.status==='failed');
+    if(job.status==='failed') throw new Error(job.error);
+    if(job.status==='succeeded') return job.result;
+    await new Promise(resolve=>setTimeout(resolve,180));
+    job=await api('job?job_id='+encodeURIComponent(job.job_id));
+  } while(true);
+}
+async function run(action,data,onSuccess,resume=null) {
+  if(busy) return flash('当前任务仍在运行');
+  lockWrites(true);
+  try {
+    if(action==='approve' || action==='watermark') await onSuccess(await api(action,data));
+    else {
+      const receipt=resume || await api('job',{action,...data});
+      await onSuccess(await track(receipt));
+    }
+  }
+  catch(e){flash(e.message,8500);}
+  finally {
+    lockWrites(false);
+    await refresh();
+  }
+}
+async function loadMedia(target,kind,sid,variant) {
+  let route=kind+(sid?'?shot_id='+encodeURIComponent(sid):'');
+  if(variant) route+='&variant='+variant;
+  const blob=await api(route,null,true);
+  if(target.src.startsWith('blob:')) URL.revokeObjectURL(target.src);
   target.src=URL.createObjectURL(blob);
 }
 function readings(card,report) {
@@ -618,7 +852,21 @@ function readings(card,report) {
   $('[data-sheet]',card).hidden=false;
 }
 
-cards.forEach(card=>{
+function displayVideo(card,visible) {
+  const video=$('video',card);
+  if(!visible) video.pause();
+  video.hidden=!visible;
+  $('.screen',card).classList.toggle('video',visible);
+  $('[data-switch]',card).textContent=visible?'参考原画':'查看视频';
+  $('.variants',card).hidden=!visible || $('.ready',card).hidden;
+  const play=$('[data-hud=play]',card);
+  if(play) {
+    play.hidden=!visible;
+    if(visible) play.click();
+    else if($('.monitor',card).dataset.mode==='play') $('[data-hud=arc]',card).click();
+  }
+}
+cards.forEach((card,index)=>{
   const sid=card.dataset.shotCard, check=$('[data-done-check]',card), btn=$('[data-copy-btn]',card);
   const expand=$('[data-expand]',card);
   expand.onclick=()=>{
@@ -644,16 +892,34 @@ cards.forEach(card=>{
     if (ok) { copied(); store('copied:'+sid,true); }
   };
   patchEditor(card,sid);
-  const video=$('video',card), screen=$('.screen',card), toggle=$('[data-switch]',card);
-  toggle.onclick=async()=>{
+  arcEditor(card,index);
+  all('[data-job]',card).forEach(b=>b.onclick=()=>{
+    const data={shot_id:sid};
+    if(b.dataset.job==='extract-tail' && cards[index+1]) data.bind_next_shot=true;
+    run(b.dataset.job,data,()=>flash(sid+' · '+b.textContent+'完成'));
+  });
+  const video=$('video',card), toggle=$('[data-switch]',card);
+  const variants=all('[data-variant]',card);
+  async function view(variant) {
+    const key=card.dataset.mediaKey;
+    const position=video.currentTime;
+    for(const button of [toggle,...variants]) button.disabled=true;
     try {
-      if(!video.src) await loadMedia(video,'media',sid);
-      if(!video.hidden) video.pause();
-      video.hidden=!video.hidden;
-      screen.hidden=!video.hidden;
-      toggle.textContent=video.hidden?'查看视频':'参考原画';
-    } catch(e){ flash(e.message); }
-  };
+      await loadMedia(video,'media',sid,variant);
+      if(card.dataset.mediaKey!==key) {
+        URL.revokeObjectURL(video.src);
+        video.removeAttribute('src');
+        return;
+      }
+      video.currentTime=position;
+      variants.forEach(b=>b.setAttribute('aria-pressed',b.dataset.variant===variant));
+      if(video.hidden) displayVideo(card,true);
+    } catch(e){ flash(e.message); refresh(); }
+    finally {for(const button of [toggle,...variants]) button.disabled=false;}
+  }
+  variants.forEach(b=>b.onclick=()=>view(b.dataset.variant));
+  toggle.onclick=()=>video.hidden && !video.src ? view($('.ready',card).hidden?'raw':'processed')
+                                             : displayVideo(card,video.hidden);
   $('[data-sheet]',card).onclick=async()=>{
     try { await loadMedia($('img',modal),'sheet',sid); show('img',sid+' · 12 帧质检接触表'); }
     catch(e) { flash(e.message); }
@@ -665,14 +931,28 @@ cards.forEach(card=>{
 progress();
 if(!online || !token) return;
 body.classList.add('studio');
+let refreshId=0;
 async function refresh(){
+  const id=++refreshId;
   try {
     const state=await api('state');
+    if(id!==refreshId) return;
     let count=0;
     for(const card of cards) {
       const status=state.shots.find(s=>s.shot_id===card.dataset.shotCard);
       if(!status) continue;
       if(status.inbox) count++;
+      card.dataset.relay=String(status.relay_tail);
+      $('.ready',card).hidden=!status.processed;
+      const patch=$('[data-job="clean-patch"]',card);
+      if(patch) patch.hidden=!status.can_patch;
+      const palette=$('.palette',card);
+      if(palette) palette.replaceChildren(...Object.entries(status.palette_hex).map(([key,hex])=>{
+        const dot=document.createElement('i');
+        dot.style.backgroundColor=hex;
+        dot.title=key+' '+hex;
+        return dot;
+      }));
       const mediaKey=status.media_key || '';
       if(card.dataset.mediaKey!==mediaKey) {
         const video=$('video',card);
@@ -682,13 +962,10 @@ async function refresh(){
           video.removeAttribute('src');
           video.load();
         }
-        video.hidden=true;
-        $('.screen',card).hidden=false;
-        $('[data-switch]',card).textContent='查看视频';
+        displayVideo(card,false);
         card.dataset.mediaKey=mediaKey;
       }
       $('[data-switch]',card).hidden=!status.inbox;
-      $('[data-audit]',card).disabled=!status.inbox;
       if(status.qa) readings(card,status.qa);
       else {
         $('.qa',card).hidden=true;
@@ -697,10 +974,27 @@ async function refresh(){
     }
     inboxCount=count;
     progress();
+    lockWrites(busy);
+    if(!busy && state.active_job.status==='running') {
+      const job=state.active_job;
+      run(job.action,{},result=>delivered(job.action,result),job);
+    }
   } catch(e){flash(e.message);}
 }
 refresh();
 window.addEventListener('focus',refresh);
+async function delivered(action,result) {
+  if(action==='approve') return location.reload();
+  if(action==='preview' || action==='making-of') {
+    const video=$('video',modal);
+    await loadMedia(video,action);
+    show('video',action==='preview'?'2s 极速预览成片':'一鱼两吃 · 分屏幕后花絮');
+    if(action==='making-of') {
+      try { await video.play(); }
+      catch(e) { if(e.name!=='NotAllowedError') throw e; }
+    }
+  } else flash(result.path?'已交付 · '+result.path:action+' 已完成',8500);
+}
 all('[data-action]').forEach(b=>b.onclick=()=>{
   const action=b.dataset.action, data={};
   if(action==='approve'){
@@ -710,14 +1004,11 @@ all('[data-action]').forEach(b=>b.onclick=()=>{
       data.double_confirmed=true;
     }
   }
-  run(action,data,async result=>{
-    if(action==='approve') return location.reload();
-    flash('已交付 · '+result.path,8500);
-    if(action==='preview'){
-      await loadMedia($('video',modal),'preview');
-      show('video','2s 极速预览成片');
-    }
-  });
+  if(action==='making-of') {
+    const ref=$('article.selected[data-media-key]:not([data-media-key=""])') || cards.find(c=>c.dataset.mediaKey);
+    if(ref) data.reference_shot_id=ref.dataset.shotCard;
+  }
+  run(action,data,result=>delivered(action,result));
 });
 })();
 """

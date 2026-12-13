@@ -13,5 +13,5 @@
 - [x] **`v0.1.6`（`V016-TIER3-HOTSYNC`）｜`sync-plugin.ps1` Tier-3 叶子文件级事务热同步与五阶段崩溃恢复（支持 Antigravity 运行期递归持有 `skills/` 目录句柄下零停机原子热更新）+ `93/93` 单测** — *Codex `GPT-6.2 Astra` 构建 + `Carbon High` 盲审 `PASS` 并实机热部署*（2026-12-13）
 - [x] **`V020-PLAN`｜`v0.2.0` 全分支 `/grill-me` 架构收敛与三波次施工宪章冻结（`docs/V020_MASTER_PLAN.md`）**（2026-12-13）
 - [x] **`V020-W1`｜Schema `v0.2` + 时空双锁 `narrative_lock.py` + 叙事连戏/J-L Cut/外挂字幕 + Studio `work/processed` 非破坏异步后端 + `108/108` 单测** — *Codex `GPT-6.2 Astra` 构建 + `Carbon High` 盲审 `PASS`*（2026-12-13）
-- [ ] **`V020-W2`｜Studio 洋葱皮靶心 HUD + 非破坏后期交互台 + `pack_03_narrative_cinema` 三画幅电影动效包**
+- [x] **`V020-W2`｜Studio 洋葱皮靶心 HUD + 非破坏后期交互台 + `pack_03_narrative_cinema` 三画幅电影动效包 + `115/115` 单测** — *Codex `GPT-6.2 Astra` 构建 + `Carbon High` 代码/浏览器双轨盲审 `PASS`*（2026-12-13）
 - [ ] **`V020-W3`｜`colab_3d_v2v` 声明式 3D 运镜 + 2TB Drive 双模云端 ComfyUI + `127.0.0.1:8188` 透明代理桥 + `R7` 终审封版 `v0.2.0`**

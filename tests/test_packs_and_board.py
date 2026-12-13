@@ -17,6 +17,7 @@ class PacksAndBoardTests(unittest.TestCase):
         expected = {
             "pack_01_tvc_macro": (50, "9:16"),
             "pack_02_product_launch": (60, "16:9"),
+            "pack_03_narrative_cinema": (50, "16:9"),
         }
         for pack_id, (fps, aspect) in expected.items():
             pack_root = packs_dir / pack_id

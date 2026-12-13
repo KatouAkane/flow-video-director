@@ -23,13 +23,18 @@ else:
 
 
 PACKS = Path(__file__).resolve().parents[1] / "packs"
-PACK_IDS = ("pack_01_tvc_macro", "pack_02_product_launch")
+PACK_IDS = ("pack_01_tvc_macro", "pack_02_product_launch", "pack_03_narrative_cinema")
 
 
 def shot_config(shot):
     config = {**shot.get("typography", {}), **shot.get("pack_config", {})}
     if "accent_hex" in config:
         config.setdefault("accentHex", config["accent_hex"])
+    for key, field in (("character_id", "characterName"), ("palette_hex", "paletteHex"),
+                       ("subtitle_line", "quoteLine")):
+        value = config.get(key, shot.get(key))
+        if value:
+            config.setdefault(field, value)
     return config
 
 

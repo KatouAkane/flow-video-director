@@ -16,7 +16,7 @@
       "shot_id": "S01",
       "kind": "code_motion_card",
       "duration_sec": 1.5,
-      "motion_pack": "pack_02_product_launch",
+      "motion_pack": "pack_03_narrative_cinema",
       "typography": { "headline": "末班渡船", "subline": "北岸 · 05:12", "accent_hex": "#FFC473" },
       "pack_config": { "subline": "渡口 · 05:12" },
       "arc_anchor_norm": [0.5, 0.382]

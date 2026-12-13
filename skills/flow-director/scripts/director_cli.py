@@ -12,6 +12,7 @@ if not __package__:
     __package__ = "scripts"
 
 from . import audio_sync, clean_patch, colab_burst, fast_assembler, frame_qa, narrative_lock, quote_gate
+from .pack_renderer import PACK_IDS
 
 ALLOWED_ACTIONS = frozenset({
     "arc-lock", "extract-tail",
@@ -97,7 +98,7 @@ def parser():
     p.add_argument("--mode", choices=sorted(quote_gate.ALLOWED_MODES), default="tvc_trailer")
     p.add_argument("--allow-over-300", action="store_true")
     p = commands.add_parser("render-pack", help="用本机 Edge / Chrome 逐帧渲染动效包")
-    p.add_argument("--pack", required=True, choices=["pack_01_tvc_macro", "pack_02_product_launch"])
+    p.add_argument("--pack", required=True, choices=PACK_IDS)
     p.add_argument("--out", required=True, help="PNG 序列目录或 .mp4 文件")
     p.add_argument("--fps", type=int, choices=[50,60])
     p.add_argument("--aspect-ratio", choices=["16:9", "9:16", "1:1"])

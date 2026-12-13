@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>03 · 末班渡船 / Narrative Cinema</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body data-aspect="16:9" data-render="0">
+  <main class="viewfinder">
+    <div class="stage" id="stage" aria-label="电影叙事字卡">
+      <div class="gate">
+        <header><span>03　/　35 MM</span><span id="stock"></span></header>
+        <svg class="etching" viewBox="0 0 360 420" aria-hidden="true">
+          <defs>
+            <pattern id="hatch" width="3" height="3" patternUnits="userSpaceOnUse">
+              <path d="M0 1H3" stroke="currentColor" stroke-width="2"/>
+            </pattern>
+          </defs>
+          <circle cx="180" cy="185" r="157" stroke="currentColor" stroke-width=".65" fill="none"/>
+          <circle cx="180" cy="185" r="150" stroke="currentColor" stroke-dasharray="1 5.28" fill="none"/>
+          <circle id="sun" cx="180" cy="160" r="81" fill="url(#hatch)"/>
+          <path d="M0 237L67 194 100 208 133 201 195 224 280 176 360 236V350H0Z" fill="#0B0B0D"/>
+          <path d="M0 237L67 194 100 208 133 201 195 224 280 176 360 236M7 243H353"
+                stroke="currentColor" fill="none" stroke-width=".8"/>
+          <g id="ferry" fill="currentColor">
+            <path d="M-42 0H42L35 6H-35ZM-26 -11H26V-9H-26ZM-23 -10H-21V1H-23ZM20 -10H22V1H20ZM7 -22H9V0H7Z"/>
+            <circle cx="8" cy="-22" r="2.2"/>
+          </g>
+          <path id="tide" fill="none" stroke="currentColor" stroke-width="1.1"/>
+        </svg>
+        <section class="scene" id="act_prelude">
+          <small>ACT I · SCENE 01</small>
+          <h1 data-text="headline"></h1>
+          <p data-text="subline"></p>
+        </section>
+        <section class="scene" id="character_plate">
+          <small>ACT II · CAST 01</small>
+          <h2 data-text="characterName"></h2>
+          <p data-text="characterRole"></p>
+          <blockquote data-text="quoteLine"></blockquote>
+          <div id="palette" aria-label="角色织物色票"></div>
+        </section>
+        <section class="scene" id="credits_outro">
+          <small>ACT III · FIN</small>
+          <dl>
+            <dt>导演</dt><dd data-text="directorCredit"></dd>
+            <dt>配乐</dt><dd data-text="musicCredit"></dd>
+            <dt>原画</dt><dd data-text="colophon"></dd>
+          </dl>
+        </section>
+        <footer><span>NEG. 003</span><span class="ticks"></span><time id="stage-tc"></time></footer>
+      </div>
+      <div class="safe-guide" aria-hidden="true"></div>
+    </div>
+  </main>
+  <aside class="preview-dock" aria-label="逐帧预览">
+    <div class="row">
+      <button id="step-back">上帧</button><button id="btn-play" aria-pressed="false">播放</button>
+      <button id="step-next">下帧</button>
+      <div class="scrub"><div id="scenes"></div>
+        <input id="frame-slider" type="range" min="0" step="1" aria-label="逐帧定位">
+      </div>
+      <output id="dock-readout"></output>
+    </div>
+    <div class="row">
+      <b>03　/　CINEMA</b>
+      <button data-aspect-btn="16:9">16:9</button><button data-aspect-btn="9:16">9:16</button>
+      <button data-aspect-btn="1:1">1:1</button>
+      <button id="btn-guide" aria-pressed="true">安全框</button>
+      <button id="btn-render">纯净预览 · Esc 返回</button>
+      <button id="btn-edit" aria-expanded="false" aria-controls="typography">文案与色板</button>
+    </div>
+    <div id="typography" hidden><button id="btn-reset">重置参数</button></div>
+  </aside>
+  <script src="motion.js"></script>
+</body>
+</html>
