@@ -1,6 +1,6 @@
-# Flow Video Director — 合规商业制片与 4K 动态壁纸常驻铁律
+# Flow Video Director — v0.2.0 四模式制片常驻铁律
 
-当本插件启用并处理产品宣传片、商业微距 TVC、4K 无缝循环动态壁纸、小说角色动态立绘或 Google Flow 视频管线任务时，必须无条件遵守以下六条铁律：
+当本插件启用并处理产品宣传片、商业微距 TVC、4K 无缝循环动态壁纸、小说角色动态立绘或 Google Flow 视频管线任务时，必须无条件遵守以下七条铁律：
 
 1. **账号安全红线与通道铁律**：
    - **严禁**安装、建议或调用 `ffroliva/gflow-cli` 及任何后台无头代签 `reCAPTCHA` / 抓 Cookie 的非官方网页逆向工具，严禁输出 macOS 独占的 `/Applications/Editroom.app` 流程。
@@ -25,3 +25,8 @@
 6. **产出目录物理隔离与生态松耦合**：
    - 所有视频工程与中间帧统一落盘至 `d:\ai\gemini\视频\projects\<project_id>\`（或用户显式指定的业务仓库 `assets/video/`），严禁写入 `~/.gemini/config/plugins/`；
    - 混音前用 `audio_sync.py` 频谱筛除混入钢琴/杂音的脏 Veo 原声，优先联动 `muse-wish-studio` `project.json` 节拍网格或本地音频压至 `-14 LUFS`，支持 `--making-of` 一键生成分屏幕后对比花絮。
+
+7. **叙事与云端制片**
+   - `narrative_cut` 用 `arc-lock` 锁构图、`extract-tail` 接力净尾帧。保持 `inbox` 原片，处理结果存到 `work`，字幕单独交付。
+   - `colab_3d_v2v` 先用 `rig-preview` 定机位，再核准 Flow 积分和预计 CU。`colab-comfy` 只编译任务包。执行前核对 Drive 权重、节点来源和 GPU 档位。
+   - 常驻模式只公开带鉴权的门卫，`colab-bridge` 仅监听回环。令牌不写进工程单或日志。断开本机不会释放 GPU，收工调用 `colab-teardown` 并核对运行时已停止。

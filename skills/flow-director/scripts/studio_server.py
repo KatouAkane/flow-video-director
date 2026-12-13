@@ -15,8 +15,10 @@ from PIL import Image
 
 from . import audio_sync, clean_patch, fast_assembler, frame_qa, narrative_lock, pack_renderer, quote_gate
 from .director_board import board_page
+from .colab_bridge import ColabLoopbackBridge
+from . import camera_rig_3d, colab_burst
 
-POST_ACTIONS = ("clean-patch", "close-loop", "extract-tail", "arc-lock", "render-pack", "making-of")
+POST_ACTIONS = ("rig-preview", "clean-patch", "close-loop", "extract-tail", "arc-lock", "render-pack", "making-of")
 JOBS = POST_ACTIONS + ("qa", "preview", "assemble", "export-draft")
 
 
@@ -39,6 +41,56 @@ class Studio:
         self.job_guard = threading.Lock()
         self.jobs = {}
         self.plan = self.read_plan()
+        self.bridge = None
+        self.cloud_lock = threading.Lock()
+        self.closed = False
+
+    def disconnect(self):
+        if self.bridge:
+            self.bridge.close()
+            self.bridge = None
+
+    def colab(self, data=None):
+        workspace = self.plan.get("colab_workspace", {})
+        with self.cloud_lock:
+            if self.closed:
+                raise RuntimeError("Studio closed")
+            action = data.get("action") if data is not None else "status"
+            info = {}
+            if action == "export-bundle":
+                return colab_burst.compile_colab_comfy_bundle(self.plan, self.path("work", "colab"))
+            if action == "connect":
+                if self.bridge:
+                    raise ValueError("请先断开已有连接")
+                url = data.get("remote_url")
+                if not isinstance(url, str):
+                    raise ValueError("Missing tunnel host")
+                bridge = ColabLoopbackBridge(url if "://" in url else "https://"+url, data.get("token"),
+                                             workspace.get("local_bridge_port", 8188))
+                info = bridge.health()
+                bridge.start()
+                self.bridge = bridge
+            elif action == "disconnect":
+                self.disconnect()
+            elif action == "teardown":
+                if not self.bridge:
+                    raise ValueError("请先连接云端")
+                try:
+                    info = self.bridge.teardown()
+                finally:
+                    self.disconnect()
+            elif action == "status":
+                if self.bridge:
+                    info = self.bridge.health()
+            else:
+                raise ValueError("Invalid cloud action")
+            return dict(connected=bool(self.bridge), listen_url=self.bridge.listen_url if self.bridge else None,
+                        remote_host=urlsplit(self.bridge.remote_url).hostname if self.bridge else None,
+                        gpu_tier=workspace.get("gpu_tier", "colab_l4"),
+                        drive_synced=info.get("drive_synced") is True)
+
+    def wireframe(self, sid):
+        return self.path("work", "wireframe_preview", sid+".mp4")
 
     def job(self, job_id=None):
         with self.job_guard:
@@ -127,6 +179,10 @@ class Studio:
 
     def preview_media(self, sid, variant):
         raw = self.media(sid)
+        if variant == "wireframe":
+            if self.shot(sid)["kind"] != "colab_3d_v2v_shot":
+                raise ValueError("Expected a 3D shot")
+            return self.wireframe(sid)
         if variant == "raw":
             return raw
         if variant not in ("auto", "processed"):
@@ -170,6 +226,8 @@ class Studio:
                         character_id=character, palette_hex=palette,
                         can_patch=bool(shot.get("clean_base_image") and shot.get("watermark_box_norm")),
                         relay_tail=tail.is_file(), arc_anchor_norm=shot.get("arc_anchor_norm"))
+            if shot["kind"] == "colab_3d_v2v_shot":
+                item["wireframe"] = self.wireframe(sid).is_file()
             if item["inbox"]:
                 f, a, sheet = self.reports(sid)
                 info = media.stat()
@@ -297,6 +355,13 @@ class Studio:
         index = self.plan["shots"].index(self.shot(sid))
         shot = plan["shots"][index]
         fps = plan["fps"]
+        if action == "rig-preview":
+            if shot["kind"] != "colab_3d_v2v_shot":
+                raise ValueError("Expected a 3D shot")
+            self.progress("wireframe", 30)
+            return camera_rig_3d.render_local_wireframe_preview(
+                shot, self.wireframe(sid), project_dir=self.root, fps=fps, aspect_ratio=plan["aspect_ratio"],
+                keyframe_dir=self.path("work", "wireframe_preview", sid+"_frames"))
         if action in ("clean-patch", "close-loop"):
             return self.process_video(action, shot)
         if action == "render-pack":
@@ -423,6 +488,8 @@ class StudioHandler(BaseHTTPRequestHandler):
         if not secrets.compare_digest(self.headers.get("X-Flow-Token", "").encode(), studio.token.encode()):
             return self.send_json({"error": "Invalid X-Flow-Token"}, 403)
         if self.command == "GET":
+            if url.path == "/api/colab":
+                return self.send_json(studio.colab())
             if url.path == "/api/job":
                 return self.send_json(studio.job(parse_qs(url.query).get("job_id", [None])[0]))
             if url.path == "/api/state":
@@ -445,7 +512,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                     self.headers_for(200, mime, os.fstat(stream.fileno()).st_size)
                     shutil.copyfileobj(stream, self.wfile)
                 return
-        elif url.path in ("/api/job", "/api/qa", "/api/watermark", "/api/approve",
+        elif url.path in ("/api/colab", "/api/job", "/api/qa", "/api/watermark", "/api/approve",
                            "/api/preview", "/api/assemble", "/api/export-draft"):
             size = int(self.headers.get("Content-Length", "0"))
             if not 0 < size <= 8192 or self.headers.get_content_type() != "application/json":
@@ -455,6 +522,8 @@ class StudioHandler(BaseHTTPRequestHandler):
             data = json.loads(body)
             if not isinstance(data, dict):
                 raise ValueError("Expected JSON object")
+            if url.path == "/api/colab":
+                return self.send_json(studio.colab(data))
             if url.path == "/api/job":
                 receipt = studio.submit(data)
                 if receipt is None:
@@ -484,11 +553,20 @@ class StudioHandler(BaseHTTPRequestHandler):
     do_POST = do_GET
 
 
+class StudioServer(ThreadingHTTPServer):
+    def server_close(self):
+        super().server_close()
+        if hasattr(self, "studio"):
+            with self.studio.cloud_lock:
+                self.studio.closed = True
+                self.studio.disconnect()
+
+
 def create_server(plan_path, project_dir, port=8788):
     if not 0 <= port <= 65535:
         raise ValueError("Invalid port")
     studio = Studio(plan_path, project_dir)
-    server = ThreadingHTTPServer(("127.0.0.1", port), StudioHandler)
+    server = StudioServer(("127.0.0.1", port), StudioHandler)
     server.studio = studio
     return server
 

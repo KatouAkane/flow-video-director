@@ -162,6 +162,9 @@ def monitor(plan, shot, base, studio, index=None):
 
 def continuity(plan, shot, pack):
     tags = []
+    if rig := shot.get("camera_rig_3d"):
+        tags.append(f'<span class="rig">3D · {esc(rig["preset"])} · FOV {rig.get("fov_deg",35):g}°'
+                    f' · {esc(rig["scene_source"])}</span>')
     if shot.get("motion_pack") or shot["kind"] == "code_motion_card":
         tags.append(f'<span>{esc(pack)}</span>')
     character = shot.get("character_id") or plan.get("ecosystem_links", {}).get("bunko_character_id")
@@ -178,6 +181,9 @@ def continuity(plan, shot, pack):
 def post_tools(shot, pack):
     kind = shot["kind"]
     buttons = []
+    if kind == "colab_3d_v2v_shot":
+        buttons.extend(['<button data-job="rig-preview">0 算力线框预演</button>',
+                        '<button data-wireframe disabled>查看线框预演</button>'])
     if kind.startswith("flow_") or kind == "colab_3d_v2v_shot":
         if shot.get("clean_base_image"):
             hidden = "" if "watermark_box_norm" in shot else " hidden"
@@ -196,7 +202,7 @@ def card(plan, shot, i, base, studio):
     subtitle = shot.get("subtitle_line")
     track = (f'<div class="subtitle"><b>SRT</b> 外挂字幕轨 · 不进视频模型'
              f'<p>{esc(subtitle)}</p></div>' if subtitle else "")
-    is_flow = kind.startswith("flow_")
+    is_flow = kind.startswith("flow_") or kind == "colab_3d_v2v_shot"
     if is_flow or shot.get("prompt_5block"):
         target = plan.get("narrative_arc_lock", {}).get("target_anchor_norm", (.5, .382))
         blocks = gate.prompt_blocks(shot, plan["mode"], target)
@@ -240,7 +246,7 @@ def pipeline(plan, plan_path, project_dir):
     qa = project_dir / "qa"
     steps = []
     for shot in plan["shots"]:
-        if not shot["kind"].startswith("flow_"):
+        if not shot["kind"].startswith("flow_") and shot["kind"] != "colab_3d_v2v_shot":
             continue
         sid = shot["shot_id"]
         path = ps(project_dir / "inbox" / (sid + ".mp4"))
@@ -268,6 +274,7 @@ def board_page(plan, quote, plan_path, project_dir, token=""):
     duration = sum(s["duration_sec"] for s in shots)
     approved, high = quote["can_proceed"], quote["requires_double_confirm"]
     status = "已审批 · 可开拍" if approved else "高额消耗 · 需二次确认" if high else "待用户确认报价"
+    port = plan.get("colab_workspace", {}).get("local_bridge_port", 8188)
     cards = "".join(card(plan, s, i, plan_path.parent, bool(token)) for i, s in enumerate(shots, 1))
     commands = "" if token else pipeline(plan, plan_path, project_dir)
     page = f"""<!doctype html>
@@ -281,10 +288,20 @@ def board_page(plan, quote, plan_path, project_dir, token=""):
 <div class="identity"><h1>{title}</h1><div>{plan['project_id']}　/　{esc(plan['provider'])}</div></div>
 <div class="lamp push">720p 原生</div><span class="stamp {'ok' if approved else ''}">{status}</span>
 <div id="progress">复制 0/{len(shots)}　归档 0/{len(shots)}</div>
+<button class="live" id="cloud-toggle" aria-controls="cloud" aria-expanded="false"><i></i>云端显卡 :{port}</button>
 <div class="group"><button id="view" title="审片双栏" aria-pressed="true">{icon('view')}</button>
 <button id="grid" title="紧凑网格" aria-pressed="false">{icon('grid')}</button></div>
 <button id="theme-toggle" title="切换明暗主题">{icon('theme')}</button></div></div>
-<main><header class="section"><h2>分镜时间轴</h2><span class="eyebrow">SEQUENCE 01</span>
+<main><section class="panel live" id="cloud" hidden aria-label="云端显卡">
+<div class="rail"><span class="eyebrow">COLAB / 2 TB DRIVE</span>
+<output id="cloud-status" role="status">未连接</output>
+<button class="push" data-cloud="export-bundle">{icon('export')}导出 2TB Drive Notebook 包</button></div>
+<div class="rail"><input id="tunnel" aria-label="隧道地址" placeholder="粘贴云端隧道域名（自动补全 TLS）" spellcheck="false">
+<input type="password" id="secret" aria-label="一次性令牌" placeholder="一次性 Bearer 令牌" autocomplete="off">
+<button data-cloud="connect" class="primary">启动本机代理桥</button></div>
+<div class="rail"><span>断开后云端仍计费</span><button data-cloud="disconnect" disabled>断开本机</button>
+<button data-cloud="teardown" disabled>收工同步 Drive 并销毁实例</button></div></section>
+<header class="section"><h2>分镜时间轴</h2><span class="eyebrow">SEQUENCE 01</span>
 <span class="push">{len(shots):02} 镜　/　{duration:.2f} s　/　{plan['fps']} fps　/　{plan['aspect_ratio']}　/　{esc(target_res)}</span></header>
 {timeline(shots)}{ledger(plan,quote)}
 <header class="section"><h2>分镜审片</h2><span class="eyebrow">SHOT LIST</span>
@@ -344,7 +361,17 @@ button:disabled{color:var(--muted);background:var(--panel);cursor:default}
 main{flex:1;min-height:0;overflow:auto;scrollbar-color:var(--muted) var(--bg);
  padding:0 max(3%,calc((100% - 1480px)/2)) 16px}
 .bar,.group,.section,article header,.rail,footer,.dock,.dock div{display:flex;align-items:center;gap:12px}
-.bar{min-height:74px;padding:10px 0}
+.bar{min-height:74px;padding:10px 0;flex-wrap:wrap}
+#cloud-toggle{border-radius:22px}
+#cloud-toggle i{margin:0;color:var(--muted)}
+#cloud-toggle.connected i{color:var(--good)}
+#cloud{margin-top:16px;padding:14px 18px}
+#cloud .rail+.rail{margin-top:10px}
+#cloud input{flex:1 1 235px;width:auto;min-width:0;padding:8px;height:auto;cursor:text;color:var(--text);font:inherit}
+#cloud input::placeholder{color:var(--sub);opacity:1}
+#cloud-status{overflow-wrap:anywhere}
+#cloud [data-cloud=teardown]:enabled{color:var(--red);border-color:currentColor}
+.spec .rig{color:var(--violet)}
 .brand{padding:6px 9px 4px;border:1px solid var(--line);background:var(--slot);border-radius:6px;color:var(--amber)}
 .brand svg{width:28px;height:28px}
 .identity{min-width:0;flex:0 1 auto}
@@ -789,7 +816,7 @@ function lockWrites(locked) {
   busy=locked;
   for(const b of all('[data-job],[data-action],[data-audit],[data-save],[data-arc-save]')) {
     const card=b.closest('article');
-    const needsMedia=b.hasAttribute('data-audit') || (b.dataset.job && b.dataset.job!=='render-pack');
+    const needsMedia=b.hasAttribute('data-audit') || (b.dataset.job && !['render-pack','rig-preview'].includes(b.dataset.job));
     b.disabled=locked || (b.dataset.action==='approve' && approved) || (needsMedia && !card.dataset.mediaKey) ||
       (b.hasAttribute('data-save') && card.classList.contains('invalid'));
   }
@@ -898,6 +925,13 @@ cards.forEach((card,index)=>{
     if(b.dataset.job==='extract-tail' && cards[index+1]) data.bind_next_shot=true;
     run(b.dataset.job,data,()=>flash(sid+' · '+b.textContent+'完成'));
   });
+  const wire=$('[data-wireframe]',card);
+  if(wire) wire.onclick=async()=>{
+    try {
+      await loadMedia($('video',modal),'media',sid,'wireframe');
+      show('video',sid+' · 线框预演');
+    } catch(e) { flash(e.message); }
+  };
   const video=$('video',card), toggle=$('[data-switch]',card);
   const variants=all('[data-variant]',card);
   async function view(variant) {
@@ -931,6 +965,43 @@ cards.forEach((card,index)=>{
 progress();
 if(!online || !token) return;
 body.classList.add('studio');
+const toggleCloud=$('#cloud-toggle'), cloud=$('#cloud'), secret=$('#secret');
+let cloudBusy=false;
+function cloudState(state) {
+  toggleCloud.classList.toggle('connected',state.connected);
+  $('#cloud-status').textContent=state.connected
+    ? state.gpu_tier+' · '+state.remote_host+' → '+state.listen_url+(state.drive_synced?' · Drive 已连接':'')
+    : (state.drive_synced?'Drive 已同步 · 已请求释放实例':'本机未连接');
+  $('[data-cloud=connect]').disabled=state.connected;
+  for(const b of all('[data-cloud=disconnect],[data-cloud=teardown]')) b.disabled=!state.connected;
+}
+async function manageCloud(action) {
+  if(cloudBusy) return;
+  if(action==='teardown' && !confirm('确认停止 ComfyUI、同步 Drive 并销毁 GPU 实例？')) return;
+  cloudBusy=true;
+  try {
+    const data=action ? {action} : null;
+    if(action==='connect') {
+      data.remote_url=$('#tunnel').value.trim();
+      data.token=secret.value.trim();
+      secret.value='';
+    }
+    const result=await api('colab',data);
+    if(action==='export-bundle') flash('已导出 · '+result.notebook,9500);
+    else cloudState(result);
+  } catch(e) {
+    flash(e.message,8000);
+    if(action==='teardown') cloudState({connected:false});
+  } finally {cloudBusy=false;}
+}
+toggleCloud.onclick=()=>{
+  cloud.hidden=!cloud.hidden;
+  toggleCloud.setAttribute('aria-expanded',!cloud.hidden);
+  if(cloud.hidden) secret.value='';
+  else { $('main').scrollTop=0; manageCloud(); }
+};
+all('[data-cloud]').forEach(b=>b.onclick=()=>manageCloud(b.dataset.cloud));
+manageCloud();
 let refreshId=0;
 async function refresh(){
   const id=++refreshId;
@@ -942,6 +1013,8 @@ async function refresh(){
       const status=state.shots.find(s=>s.shot_id===card.dataset.shotCard);
       if(!status) continue;
       if(status.inbox) count++;
+      const wire=$('[data-wireframe]',card);
+      if(wire) wire.disabled=!status.wireframe;
       card.dataset.relay=String(status.relay_tail);
       $('.ready',card).hidden=!status.processed;
       const patch=$('[data-job="clean-patch"]',card);

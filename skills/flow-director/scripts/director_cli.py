@@ -15,7 +15,7 @@ from . import audio_sync, clean_patch, colab_burst, fast_assembler, frame_qa, na
 from .pack_renderer import PACK_IDS
 
 ALLOWED_ACTIONS = frozenset({
-    "arc-lock", "extract-tail",
+    "arc-lock", "extract-tail", "rig-preview", "colab-comfy", "colab-bridge", "colab-teardown",
     "validate", "quote", "board", "export-draft", "qa-cutout",
     "qa-frames", "clean-patch", "audio-plan", "colab-pack", "assemble",
     "qa-audio", "close-loop", "build-timeline", "upscale", "serve", "render-pack", "bunko",
@@ -37,6 +37,30 @@ def parser():
             p.add_argument("--out", required=name != "validate")
         if name == "export-draft":
             p.add_argument("--clips", required=True, help="JSON array with shot_id and path")
+    p = commands.add_parser("rig-preview", help="本机线框预演")
+    p.add_argument("--plan", required=True)
+    p.add_argument("--shot-id", required=True)
+    p.add_argument("--out", required=True, help="MP4 文件")
+    p.add_argument("--project-dir")
+    p.add_argument("--preview-placeholder", action="store_true")
+    p.add_argument("--blender-out", help="同时导出 Blender 脚本的目录")
+    p = commands.add_parser("colab-comfy", help="编译 Drive 工作站或批处理 Notebook")
+    source = p.add_mutually_exclusive_group()
+    source.add_argument("--plan")
+    source.add_argument("--config")
+    p.add_argument("--lifecycle-mode", choices=["one_shot_batch", "persistent_remote_backend"])
+    p.add_argument("--gpu-tier", choices=["colab_l4", "colab_a100"])
+    p.add_argument("--drive-shared-root")
+    p.add_argument("--preload-pack-ids", nargs="*", choices=sorted(colab_burst.COMFY_SCRATCH_PACK_CATALOG))
+    p.add_argument("--out", required=True)
+    for action in ("colab-bridge", "colab-teardown"):
+        p = commands.add_parser(action)
+        p.add_argument("--remote-url", "--url", required=True)
+        auth = p.add_mutually_exclusive_group()
+        auth.add_argument("--token")
+        auth.add_argument("--token-stdin", action="store_true")
+        if action == "colab-bridge":
+            p.add_argument("--port", type=int, default=8188)
     p = commands.add_parser("arc-lock", help="检测工程或媒体的构图锚点并输出变换")
     source = p.add_mutually_exclusive_group(required=True)
     source.add_argument("--plan")
@@ -184,6 +208,43 @@ def main(argv=None):
         action = args.action
         if action == "validate":
             result = {"valid": True}
+        elif action == "rig-preview":
+            from .camera_rig_3d import compile_blender_rig_bundle, render_local_wireframe_preview
+            shot = next((x for x in plan["shots"] if x["shot_id"] == args.shot_id
+                         and x["kind"] == "colab_3d_v2v_shot"), None)
+            if not shot:
+                raise ValueError("Expected a 3D shot ID")
+            options = dict(fps=plan["fps"], aspect_ratio=plan["aspect_ratio"])
+            result = render_local_wireframe_preview(
+                shot, args.out, project_dir=args.project_dir or Path(args.plan).parent,
+                preview_placeholder=args.preview_placeholder, **options)
+            if args.blender_out:
+                result["blender"] = compile_blender_rig_bundle(shot, args.blender_out, **options)
+        elif action == "colab-comfy":
+            config = plan or (read_json(args.config) if args.config else {})
+            workspace = config.get("colab_workspace", config)
+            for key in ("lifecycle_mode", "gpu_tier", "drive_shared_root", "preload_pack_ids"):
+                if getattr(args, key) is not None:
+                    workspace[key] = getattr(args, key)
+            result = colab_burst.compile_colab_comfy_bundle(config, args.out)
+        elif action in ("colab-bridge", "colab-teardown"):
+            from .colab_bridge import ColabLoopbackBridge
+            token = sys.stdin.readline().strip() if args.token_stdin else args.token or os.getenv("FLOW_COLAB_TOKEN")
+            bridge = ColabLoopbackBridge(args.remote_url, token, getattr(args, "port", 8188))
+            if action == "colab-teardown":
+                result = {"drive_synced": bridge.teardown().get("drive_synced") is True}
+            else:
+                bridge.health()
+                bridge.start()
+                print(bridge.listen_url, flush=True)
+                try:
+                    while bridge.thread.is_alive():
+                        bridge.thread.join(1)
+                except KeyboardInterrupt:
+                    return 0
+                finally:
+                    bridge.close()
+                return 0
         elif action == "arc-lock":
             result = arc_report(args, plan)
         elif action == "extract-tail":

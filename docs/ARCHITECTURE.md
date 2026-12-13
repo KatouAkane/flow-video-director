@@ -1,4 +1,4 @@
-# ARCHITECTURE — `flow-video-director` 技术架构与心脏引擎契约（T000 冻结）
+# ARCHITECTURE — `flow-video-director` 技术架构与心脏引擎契约（v0.2.0）
 
 ## 1. 本机运行环境基线（实测事实，严禁盲猜依赖）
 
@@ -148,4 +148,18 @@ skills/flow-director/scripts/
 
 ### 4.4 动效包渲染
 
-只加载两个包内的本地 index.html。优先使用 `FLOW_BROWSER_BIN`，其次本机 Edge/Chrome。通过临时独立配置目录和回环随机调试端口启动浏览器。标准库 WebSocket 封装为 `Transport.call(method, params) -> dict`。实测 Edge 支持 `Target.createTarget`、`Target.attachToTarget`、`Page.navigate`、`Emulation.setDeviceMetricsOverride`、`Runtime.evaluate` 与 `Page.captureScreenshot`。渲染前检查包名与画幅并等待字体就绪，逐帧核对 `__seekFrame` 返回的帧号、帧率及 PNG 尺寸。输出五位编号的 PNG，或向 FFmpeg 的 `image2pipe` 写入 PNG 流编码 50/60 fps MP4。
+只加载三套包内的本地 index.html。优先使用 `FLOW_BROWSER_BIN`，其次本机 Edge/Chrome。通过临时独立配置目录和回环随机调试端口启动浏览器。标准库 WebSocket 封装为 `Transport.call(method, params) -> dict`。实测 Edge 支持 `Target.createTarget`、`Target.attachToTarget`、`Page.navigate`、`Emulation.setDeviceMetricsOverride`、`Runtime.evaluate` 与 `Page.captureScreenshot`。渲染前检查包名与画幅并等待字体就绪，逐帧核对 `__seekFrame` 返回的帧号、帧率及 PNG 尺寸。输出五位编号的 PNG，或向 FFmpeg 的 `image2pipe` 写入 PNG 流编码 50/60 fps MP4。
+
+## 5. v0.2.0 时空双锁与 3D 运镜
+
+`narrative_lock.py` 在质检窗口内用 Sobel 梯度、运动能量与节拍选切点。弧顶锁定采用 1.00 至 1.18 倍微过扫，FFmpeg 与剪映共享变换。Studio 仅在后期片时间戳不早于原片时优先读取 `work/processed/`。净尾帧位于 `work/relays/`。
+
+`rig-preview` 以 Z 轴向上、水平视场角和 36 mm 传感器计算投影。Blender 与 NumPy 共享逐帧位姿，帧数为 `max(2, round(duration_sec * fps))`，关键帧索引为 0、N//2、N−1。GLB 预演使用 POSITION 局部包围盒，PLY 等距抽取最多 2500 个点。Studio 向 `POST /api/job` 提交 `rig-preview` 和 `shot_id`，轮询 `GET /api/job`，通过 `GET /api/media?shot_id=S02&variant=wireframe` 读取 `work/wireframe_preview/S02.mp4`，预演不参与合片。
+
+## 6. Colab 与 Drive
+
+`colab-comfy` 编译自包含 Notebook、runner、清单和逐镜 Blender 脚本。默认共享根为 `/content/drive/MyDrive/ComfyUI-Shared`，其下 `models`、`input`、`output`、`custom_nodes` 持久化。14 个 pack 共 18 个独立权重路径，预热清单按相对路径去重，选中项复制至 `/content/nvme_cache` 后软链，其他权重直接链接 Drive。首次从可信 HTTPS 源下载时，用独立 `--config` 中的 `weights` 按相对路径提供 `url` 和正整数 `expected_bytes`，通过大小检查后原子替换。未提供字节数的已备文件以 Drive 当前非零大小作为 NVMe 校验基准。
+
+批处理使用内网 ComfyUI 的 `/prompt` 和 `/history`，默认读取第一个预热 checkpoint 和 `controlnet-union-sdxl-promax.safetensors`。可在配置中指定 `checkpoint`、`controlnet`、`upscaler` 和附加 API 格式 `workflows` 数组。预先放好权重和依赖节点。仅在专用工作区放入待处理的超分序列。
+
+常驻模式通过临时 HTTPS 隧道只公开 Bearer 门卫。ComfyUI 监听云端回环 8188。`colab-bridge` 注入凭据，转发 HTTP 与 `/ws`，校验 DNS 结果和 TLS 证书，拒绝跟随重定向。Studio 的 `GET /api/colab` 只返回连接状态、监听地址、远端主机、GPU 档位与 Drive 状态。`POST /api/colab` 接受 `export-bundle`、`connect`（`remote_url`、`token`）、`disconnect`、`teardown`。关闭 Studio 只释放本机端口。收工用 `colab-teardown` 或面板触发远端停止、刷盘和顶层 `finally: runtime.unassign()`。突然断电或宿主强制终止时须另行确认实例和文件状态。

@@ -2,7 +2,7 @@
 name: flow-director
 description: >-
   面向 Windows 11 + RTX 5070 Laptop (8GB NVENC) 的零封号 Google Flow 商业大片（tvc_trailer）
-  与 4K 零漂移无缝循环动态壁纸（live_wallpaper）全链路导演技能。内置 Gate 0~3 四道 0-Token
+  与 4K 零漂移无缝循环动态壁纸（live_wallpaper）、时空双锁叙事（narrative_cut）与 3D 运镜（colab_3d_v2v）的 v0.2.0 导演技能。内置 Gate 0~3 四道 0-Token
   确定性门禁（事前积分报价熔断、深暗底抠图白边检测、相邻帧像素位移抓隐性跳帧与 12 帧截尾、
   Clean Base Patch 环带线性亮度羽化无损去水印）、内置 browser 子代理操控官方 https://flow.google.com/
   直导原生 720p 交互剧本、flow_inbox 离线导演台兜底、只读 research 子代理审图缓存隔离模板、
@@ -10,7 +10,7 @@ description: >-
   （visual_dna.json locked_ref_image）的松耦合联动。
 ---
 
-# Flow Video Director · 合规商业大片与 4K 动态壁纸导演主控（`flow-director`）
+# Flow Video Director · v0.2.0 四模式导演主控（`flow-director`）
 
 本技能统筹 **`tvc_trailer`（商业微距 TVC / 开源产品与桌面软件首发宣传片）** 与 **`live_wallpaper`（4K 零漂移无缝循环动态壁纸 / 小说动态立绘）** 双主线制片，所有计算型质检、去水印、频谱筛音与硬件编码均由本地 0-Token Python 引擎 `scripts/director_cli.py`（仅依赖 Python 3 标准库 + `Pillow` + `NumPy`，零 `cv2`）完成。
 
@@ -200,6 +200,26 @@ python -B skills/flow-director/scripts/director_cli.py qa-frames `
 
 ---
 
+### 主线 C · `narrative_cut` 时空双锁叙事短片
+
+1. 以 `example_narrative_cut.json` 建工程。按镜指定 `character_id` 与首尾参考图，运行 `validate`、`quote`，报价批准后拍摄。使用 `pack_03_narrative_cinema` 生成章节、角色铭牌或片尾字幕卡。
+2. 质检并修补前镜，再用 `extract-tail` 导出净尾帧。Studio 可将其绑定到下一镜，打开洋葱皮对照轮廓。用 `arc-lock` 自动检测或拖动弧顶覆盖 `arc_anchor_norm`，检查目标 `[0.5, 0.382]` 与最高 1.18 倍过扫。
+3. 通过 `build-timeline` 在质检窗口与鼓点容差内按轮廓和动能选切点。用 `audio_lead_sec` 调整 J/L-Cut，`subtitle_line` 导出 SRT 和剪映文字轨。预览后再合片、导出草稿。
+
+### 主线 D · `colab_3d_v2v` 3D 运镜与 2TB Drive 工作站
+
+1. 用 `example_colab_3d_v2v.json` 选择程序灰模、GLB 或 PLY。先跑线框预演并核对焦距、方位和俯仰。缺资产时的占位体仅供预演。确认报价和预计 CU 后才启动云端。
+2. 导出 `flow_colab_studio.ipynb`，在私人 Colab 会话选择工程指定 GPU。把可信权重按 `job_manifest.json` 的 `preload_files` 放入 Drive 共享根，将 GLB/PLY 按文件名放入 `input/`。仅启用可信的 `custom_nodes`，GGUF 需要相应加载节点。
+3. 批处理 `one_shot_batch` 自动跑 Blender、关键帧 ControlNet 工作流及超过 300 张的 `input/upscale/*.png` 超分，完成即释放。常驻 `persistent_remote_backend` 通过 Studio 填入隧道地址与一次性令牌，本地共享 `127.0.0.1:8188`。只断开本地会继续计费，收工须确认同步 Drive 并销毁实例。
+4. 从 `output/<shot_id>/` 取灰模片、首中尾 RGB、Depth 和 Sobel。核准上材质后的首尾帧，送入 Flow Frames to Video，下载 720p 到 `inbox/` 走 Gate 2/3。灰模 MP4 可作为 `assemble --making-of` 的对照素材。
+
+| 新命令 | 参数与用途 |
+| --- | --- |
+| `rig-preview` | `--plan PLAN --shot-id S02 --out VIDEO.mp4 [--blender-out DIR] [--preview-placeholder]`，各镜选独立输出目录保存三张 PNG |
+| `colab-comfy` | `--plan PLAN --out DIR` 或 `--config JSON --out DIR`，可覆盖 `--lifecycle-mode`、`--gpu-tier`、`--drive-shared-root`、`--preload-pack-ids` |
+| `colab-bridge` | `--remote-url URL [--port 8188]`，前台运行，Ctrl+C 仅断开 |
+| `colab-teardown` | `--remote-url URL`，远程收工。与代理共用 `FLOW_COLAB_TOKEN` 或 `--token-stdin`，`--token` 会暴露在命令行历史中 |
+
 ## 五、`flow_browser` 交互剧本与 `flow_inbox` 离线导演台兜底
 
 ### 5.1 内置 `browser` 子代理操控 `https://flow.google.com/` 标准剧本
@@ -324,7 +344,7 @@ python -B skills/flow-director/scripts/director_cli.py qa-frames `
 python -B $CLI render-pack --pack pack_01_tvc_macro --config "$Proj\input\typography.json" --fps 50 --frames 200 --out "$Proj\inbox\S03_kv_outro.mp4"
 ```
 
-### 统一确定性时间轴接口（双包完全一致）
+### 统一确定性时间轴接口
 - **URL 启动参数**：支持 `?aspect=9:16|16:9|1:1&render=1&frame=0&fps=50`（`render=1` 自动隐藏预览控制台与安全区辅线，进入纯画布满屏渲染态）。
 - **`window.__configure(config)`**：热更新文案、色板与比例并立即重绘当前帧（`accentHex` / `secondaryHex` 严格只接受 `#RGB` / `#RRGGBB` 十六进制颜色，自动拒绝 URL 或非法 CSS 注入）：
   - **双包共有字段**：`headline`、`subline`、`accentHex`、`aspectRatio`（`"9:16" | "16:9" | "1:1"`）；

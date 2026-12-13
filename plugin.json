@@ -1,12 +1,13 @@
 {
   "name": "flow-video-director",
-  "displayName": "Flow Video Director · 合规商业大片与4K动态壁纸导演台",
-  "version": "0.1.6",
-  "description": "面向 Windows + RTX 5070 Laptop (8G NVENC) 定制的零封号 AI 制片插件。融合 AGY 内置浏览器直控官方 Google Flow、事前积分报价熔断、4K 静帧锁品牌、12 帧截尾与像素位移跳帧质检、720p 原画角羽化无损去水印（Clean Base Patch）、本地分块 4K 超分、HTML/GSAP 50/60fps 动效包与音愿工坊节拍联动。",
+  "displayName": "Flow Video Director · 四模式导演台与 3D 云端运镜",
+  "version": "0.2.0",
+  "description": "为商业 TVC、4K 循环壁纸、时空双锁叙事短片和 3D 运镜提供报价、720p 素材质检、非破坏后期与 NVENC 合片。支持本机线框预演、Blender、2TB Drive 和双模式 Colab ComfyUI 代理桥。",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "按商业 TVC 模式为我的开源项目拍一支 22 秒 50fps 首发宣传片：先出分镜替换表与 Flow 积分报价单，静帧锁死 UI 和标题字体，微距镜头走内置浏览器 Google Flow",
     "把这张高清角色原画做成 4K 零漂移无缝循环动态壁纸：首尾同帧锁死直导原生 720p，用原画角落羽化回贴无损去水印，再用本机 5070 分块超分到 4K",
-    "对下载到 inbox/ 的 Google Flow 视频片段跑一遍 12 帧接触表与相邻帧像素位移质检，自动截掉末尾崩坏帧、筛出纯净原生 ASMR 音轨并同步生成分屏幕后花絮"
+    "按 narrative_cut 规划一支短片，在 Studio 用前镜尾帧和弧顶靶心校对构图，按鼓点选切点并导出字幕。",
+    "为 colab_3d_v2v 编排环绕与摇臂镜头，先出本机线框和 CU 报价，再导出 Drive Notebook，说明如何连接 :8188 和收工销毁。"
   ]
 }

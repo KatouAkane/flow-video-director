@@ -1,0 +1,61 @@
+{
+  "project_id": "solar_archive",
+  "title": "日光档案馆",
+  "mode": "colab_3d_v2v",
+  "provider": "flow_inbox",
+  "aspect_ratio": "16:9",
+  "fps": 24,
+  "target_resolution": "4k",
+  "motion_pack": "pack_03_narrative_cinema",
+  "quote_budget": { "approved_by_user": false },
+  "colab_workspace": {
+    "lifecycle_mode": "persistent_remote_backend",
+    "gpu_tier": "colab_l4",
+    "drive_shared_root": "/content/drive/MyDrive/ComfyUI-Shared",
+    "preload_pack_ids": ["illustrious_xl_v20", "juggernaut_xl_v11"],
+    "local_bridge_port": 8188
+  },
+  "shots": [
+    {
+      "shot_id": "S01",
+      "kind": "code_motion_card",
+      "duration_sec": 1.5,
+      "typography": { "headline": "日光档案馆", "subline": "冬至 · 07:18", "accent_hex": "#F59E0B" }
+    },
+    {
+      "shot_id": "S02",
+      "kind": "colab_3d_v2v_shot",
+      "duration_sec": 4,
+      "native_download_res": "720p",
+      "camera_rig_3d": {
+        "scene_source": "procedural_blockout", "preset": "orbit", "fov_deg": 40,
+        "yaw_start_deg": -48, "yaw_end_deg": 12, "distance_start": 6, "distance_end": 6
+      },
+      "prompt_5block": {
+        "framing_and_light": "Wide orbit at first light, camera gliding right.",
+        "subject_and_texture": "Pale limestone observatory, oxidized copper roof.",
+        "single_continuous_action": "Sunlight sweeps across the south facade.",
+        "hard_negatives": "No windows shifting or geometry drift.",
+        "audio_foley_suffix": "Low wind across stone."
+      }
+    },
+    {
+      "shot_id": "S03",
+      "kind": "colab_3d_v2v_shot",
+      "duration_sec": 3,
+      "native_download_res": "720p",
+      "camera_rig_3d": {
+        "scene_source": "procedural_blockout", "preset": "crane_arc", "fov_deg": 40,
+        "yaw_start_deg": 12, "yaw_end_deg": 58, "pitch_start_deg": 12, "pitch_end_deg": 46,
+        "distance_start": 6, "distance_end": 7
+      },
+      "prompt_5block": {
+        "framing_and_light": "Rise above the roof, continuing the rightward arc.",
+        "subject_and_texture": "The same limestone observatory and copper roof.",
+        "single_continuous_action": "The copper roof catches a thin blade of light.",
+        "hard_negatives": "No cuts or structural changes.",
+        "audio_foley_suffix": "Wind softens."
+      }
+    }
+  ]
+}
