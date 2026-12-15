@@ -1,6 +1,8 @@
 """Compile an explicit argv job for a disposable Colab runtime."""
 import json
-from pathlib import Path
+import os
+import re
+from pathlib import Path, PureWindowsPath
 
 if __package__:
     from .quote_gate import atomic_write_text, output_path
@@ -84,7 +86,7 @@ def generate_colab_job_bundle(job_spec, out_dir):
 
 
 _SHARED = ["models/clip/qwen3vl_4b_fp8_scaled.safetensors", "models/vae/qwen_image_vae.safetensors"]
-COMFY_SCRATCH_PACK_CATALOG = {
+_OFFLINE_PACKS = {
     "illustrious_xl_v20": ["models/checkpoints/Illustrious-XL-v2.0.safetensors"],
     "noobai_xl_v11": ["models/checkpoints/NoobAI-XL-v1.1.safetensors"],
     "animagine_xl_40": ["models/checkpoints/Animagine-XL-4.0-Opt.safetensors"],
@@ -102,6 +104,62 @@ COMFY_SCRATCH_PACK_CATALOG = {
                                   "models/upscale_models/4x-AnimeSharp.safetensors",
                                   "models/vae/sdxl_vae_fp16fix.safetensors"],
 }
+
+
+def _parse_scratch_packs(source):
+    """Read literal artifact keys only. Never import or evaluate the TypeScript."""
+    declaration = re.search(r"\bconst\s+RAW_PACKS\b[^=;]*=\s*\[", source)
+    if not declaration:
+        raise ValueError("Expected a literal RAW_PACKS array")
+    prefix, body = source[:declaration.start()], source[declaration.end():]
+    end = re.search(r"(?m)^\s*\]\s*(?:as const\s*)?;", body)
+    if not end:
+        raise ValueError("Incomplete RAW_PACKS")
+    body = body[:end.start()]
+    shared = dict(re.findall(
+        r"\bconst\s+([A-Z0-9_]+_ARTIFACT)\b[^=;]*=\s*\{\s*artifactKey\s*:\s*['\"]([^'\"\r\n]+)['\"]",
+        prefix))
+    records = list(re.finditer(r"\bpackId\s*:\s*['\"]([\w-]+)['\"]", body, flags=re.ASCII))
+    if not records or len(records) != len(re.findall(r"\bpackId\s*:", body)):
+        raise ValueError("Missing or non-literal Comfy pack ID")
+    result = {}
+    token = re.compile(r"\bartifactKey\s*:\s*['\"]([^'\"\r\n]+)['\"]|\b([A-Z0-9_]+_ARTIFACT)\b")
+    for i, match in enumerate(records):
+        pack = match.group(1)
+        segment = body[match.end():records[i + 1].start() if i + 1 < len(records) else len(body)]
+        files = re.search(r"\bfiles\s*:\s*\[", segment)
+        if not files or pack in result:
+            raise ValueError(f"Invalid or duplicate Comfy pack: {pack}")
+        entries = segment[files.end():].split("canvasBinding:", 1)[0]
+        keys = token.findall(entries)
+        if not keys or sum(bool(key) for key, _ in keys) != len(re.findall(r"\bartifactKey\s*:", entries)):
+            raise ValueError(f"Expected literal artifact keys in {pack}")
+        paths = []
+        for literal, ref in keys:
+            key = literal or shared.get(ref, "")
+            if (not re.fullmatch(r"[a-zA-Z0-9_-]+/[a-zA-Z0-9_+ .()/\-]+", key)
+                    or any(not item or item.startswith(".") or item.endswith((" ", "."))
+                           or PureWindowsPath(item).is_reserved() for item in key.split("/"))):
+                raise ValueError(f"Unsafe or unresolved artifact in {pack}")
+            paths.append("models/" + key)
+        result[pack] = list(dict.fromkeys(paths))
+    return result
+
+
+def load_scratch_catalog(path=None):
+    """Prefer a checked-out sibling; keep the packaged snapshot for standalone use."""
+    explicit = path or os.getenv("FLOW_COMFY_MODEL_PACKS")
+    source = Path(explicit) if explicit else (
+        Path(__file__).resolve().parents[4] / "comfy-scratch-studio-dot" / "src/shared/model-packs.ts")
+    if not explicit and not source.exists():
+        return {key: list(values) for key, values in _OFFLINE_PACKS.items()}
+    if (source.name != "model-packs.ts" or not source.is_file() or source.is_symlink()
+            or source.stat().st_size > 2 * 1024 * 1024 or source.resolve() != source.absolute()):
+        raise ValueError("Expected an ordinary local model-packs.ts")
+    return _parse_scratch_packs(source.read_text(encoding="utf-8-sig"))
+
+
+COMFY_SCRATCH_PACK_CATALOG = load_scratch_catalog()
 
 
 CLOUD = r'''
@@ -411,7 +469,8 @@ def compile_colab_comfy_bundle(config: dict, out_dir: Path) -> dict:
     root = workspace.get("drive_shared_root", "/content/drive/MyDrive/ComfyUI-Shared")
     if not root.startswith("/content/drive/MyDrive/") or ".." in PurePosixPath(root).parts:
         raise ValueError("Expected a folder under MyDrive")
-    catalog = COMFY_SCRATCH_PACK_CATALOG
+    # Re-read for each bundle: an open Studio must see catalog updates too.
+    catalog = load_scratch_catalog()
     packs = list(dict.fromkeys(workspace.get("preload_pack_ids", [])))
     if any(p not in catalog for p in packs):
         raise ValueError("Unknown preload pack")
