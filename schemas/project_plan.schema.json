@@ -82,7 +82,8 @@
         "muse_wish_project_json": { "type": "string" },
         "bunko_visual_dna_json": { "type": "string" },
         "bunko_character_id": { "type": "string" },
-        "external_bgm_path": { "type": "string" }
+        "external_bgm_path": { "type": "string" },
+        "vocal_dry_path": { "type": "string", "minLength": 1 }
       }
     },
     "quote_budget": {
