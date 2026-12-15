@@ -164,7 +164,15 @@ def load_beat_grid(muse_wish_json=None, wav_path=None, duration_sec=22.0):
         blueprint = {}
         if muse_wish_json:
             path = Path(muse_wish_json)
-            project = json.loads(path.read_text(encoding="utf-8"))
+            project = json.loads(path.read_text(encoding="utf-8-sig"))
+            if not isinstance(project, dict):
+                raise ValueError("Expected a music project object")
+            if str(project.get("schema", "")).startswith("MuseWish/beat-grid/"):
+                if __package__:
+                    from .stage1 import native_grid
+                else:
+                    from stage1 import native_grid
+                return native_grid(project, duration_sec, audio)
             if isinstance(project.get("blueprint"), dict):
                 blueprint = project["blueprint"]
             resolved = _resolve_project_audio(project, path.parent)
