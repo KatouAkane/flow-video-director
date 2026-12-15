@@ -15,7 +15,7 @@ from . import audio_sync, clean_patch, colab_burst, fast_assembler, frame_qa, na
 from .pack_renderer import PACK_IDS
 
 ALLOWED_ACTIONS = frozenset({
-    "arc-lock", "extract-tail", "rig-preview", "colab-comfy", "colab-bridge", "colab-teardown",
+    "import-storyboard", "arc-lock", "extract-tail", "rig-preview", "colab-comfy", "colab-bridge", "colab-teardown",
     "validate", "quote", "board", "export-draft", "qa-cutout",
     "qa-frames", "clean-patch", "audio-plan", "colab-pack", "assemble",
     "qa-audio", "close-loop", "build-timeline", "upscale", "serve", "render-pack", "bunko",
@@ -102,9 +102,18 @@ def parser():
     p.add_argument("--plan", required=True)
     p.add_argument("--project-dir", required=True)
     p.add_argument("--port", type=int, default=8788)
-    p = commands.add_parser("bunko", help="解析指定角色原画与色板")
-    p.add_argument("--visual-dna", required=True)
-    p.add_argument("--character-id", required=True)
+    p = commands.add_parser("bunko", help="解析角色卡或指定角色原画与色板")
+    p.add_argument("--visual-dna", "--character-card", required=True)
+    p.add_argument("--character-id", help="多角色 DNA 必填")
+    p = commands.add_parser("import-storyboard", help="从 Comfy 分镜包建立待审核工程")
+    p.add_argument("--storyboard", "--source", required=True, help="时间轴 JSON 文件或所在目录")
+    p.add_argument("--out", required=True, help="新工程目录或 video_project.json")
+    p.add_argument("--project-id")
+    p.add_argument("--beat-grid")
+    p.add_argument("--character-card", "--visual-dna")
+    p.add_argument("--character-id")
+    p.add_argument("--bgm")
+    p.add_argument("--vocal-dry")
     p = commands.add_parser("build-timeline", help="编译质检截尾、音轨与配乐鼓点")
     p.add_argument("--plan", required=True)
     p.add_argument("--project-dir", required=True)
@@ -141,7 +150,8 @@ def parser():
     p = commands.add_parser("audio-plan", help="生成配乐节拍网格")
     p.add_argument("--bgm-project")
     p.add_argument("--wav")
-    p.add_argument("--duration", type=float, default=22.)
+    p.add_argument("--duration", type=float, help="原生节拍默认完整时长，旧格式默认 22 秒")
+    p.add_argument("--lyrics-srt", help="导出带注音的双行 SRT")
     p = commands.add_parser("colab-pack", help="编译 Colab 任务包")
     p.add_argument("--job-spec", required=True, help="JSON object with command argv and optional models")
     p.add_argument("--out", required=True)
@@ -266,6 +276,12 @@ def main(argv=None):
             result = render_pack(args.pack, args.out, fps=args.fps, aspect_ratio=args.aspect_ratio,
                                  width=args.width, height=args.height, start_frame=args.start_frame,
                                  frames=args.frames, config=read_json(args.config) if args.config else None)
+        elif action == "import-storyboard":
+            from .stage1 import import_storyboard
+            path = import_storyboard(args.storyboard, args.out, project_id=args.project_id,
+                                     beat_grid=args.beat_grid, card=args.character_card,
+                                     character_id=args.character_id, bgm=args.bgm, vocal_dry=args.vocal_dry)
+            result = dict(video_project=str(path), quote=quote_gate.estimate_quote(read_json(path)))
         elif action == "bunko":
             result = quote_gate.resolve_bunko_visual_dna(args.visual_dna, args.character_id)
         elif action == "build-timeline":
@@ -298,13 +314,16 @@ def main(argv=None):
                 frame_qa.build_contact_sheet_12(frames, args.fps, args.contact_sheet)
         elif action == "audio-plan":
             result = audio_sync.load_beat_grid(args.bgm_project, args.wav, args.duration)
+            if args.lyrics_srt:
+                result["lyrics_srt"] = str(fast_assembler.export_lyric_srt(result, args.lyrics_srt))
         elif action == "clean-patch":
             result = clean_patch.patch_frame_directory(args.frames_dir, args.clean_base, args.out, args.box,
                                                         args.feather, max_shift_px=args.max_shift)
         elif action == "colab-pack":
             result = colab_burst.generate_colab_job_bundle(read_json(args.job_spec), args.out)
         elif action == "export-draft":
-            result = fast_assembler.export_jianying_draft_minimal(plan, read_json(args.clips), args.out)
+            result = fast_assembler.export_jianying_draft_minimal(
+                plan, read_json(args.clips), args.out, project_dir=Path(args.plan).resolve().parent)
         else:
             final_out = quote_gate.output_path(args.out)
             if args.making_of:
