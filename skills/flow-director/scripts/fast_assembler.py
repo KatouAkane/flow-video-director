@@ -440,7 +440,7 @@ def _resolve_clip(root, shot):
     return clip, limit
 
 
-def _timeline_music(root, links, bgm_project, wav_path, duration, sandbox):
+def _timeline_music(root, links, bgm_project, wav_path, duration, sandbox, *, native_out=None):
     def resolve(path):
         if sandbox:
             return readonly_input(root, path, (links.get("muse_wish_project_json"), links.get("external_bgm_path")))
@@ -458,7 +458,9 @@ def _timeline_music(root, links, bgm_project, wav_path, duration, sandbox):
     project = resolve(bgm_project) if bgm_project else None
     if sandbox and project:
         # audio_sync resolves candidates before selecting a file. Check them before that lookup.
-        data = json.loads(project.read_text(encoding="utf-8"))
+        data = json.loads(project.read_text(encoding="utf-8-sig"))
+        if not isinstance(data, dict):
+            raise ValueError("Expected a music project object")
         for group in (data, data.get("exports"), data.get("artifacts")):
             if isinstance(group, dict):
                 for key in ("audio_path", "audio_export_path", "wav", "export_master_wav", "master_wav", "master_whitebox_wav"):
@@ -466,6 +468,8 @@ def _timeline_music(root, links, bgm_project, wav_path, duration, sandbox):
                         resolve(project.parent / _local_name(group[key]))
     grid = load_beat_grid(project,
                           resolve(wav_path) if wav_path else None, duration)
+    if native_out is not None and grid.get("schema") == "MuseWish/beat-grid/1":
+        native_out.update(grid)
     audio = grid["audio_path"] or links.get("external_bgm_path")
     return grid["beat_times_sec"], str(resolve(audio)) if audio else None
 
@@ -588,7 +592,7 @@ def compile_project_timeline(plan, project_dir, out_dir=None, *, beat_times=None
     if sandbox:
         dest = _within(root, dest)
         links = plan.get("ecosystem_links", {})
-        for key in ("external_bgm_path", "muse_wish_project_json", "bunko_visual_dna_json"):
+        for key in ("external_bgm_path", "muse_wish_project_json", "bunko_visual_dna_json", "vocal_dry_path"):
             if links.get(key):
                 readonly_input(root, links[key], [links[key]])
     manifest = _within(dest, dest / "timeline.ffconcat")
@@ -597,7 +601,9 @@ def compile_project_timeline(plan, project_dir, out_dir=None, *, beat_times=None
     clips = list(clips)
     _bind_references(root, plan, clips, sandbox)
     duration = sum(clip["duration_sec"] for clip in clips)
-    grid, audio = _timeline_music(root, plan.get("ecosystem_links", {}), bgm_project, wav_path, duration, sandbox)
+    native = {}
+    grid, audio = _timeline_music(root, plan.get("ecosystem_links", {}), bgm_project, wav_path,
+                                  duration, sandbox, native_out=native)
     if audio and Path(audio).suffix.lower() not in (".wav", ".mp3", ".m4a", ".aac", ".flac"):
         raise ValueError(f"Invalid BGM path: {audio}")
     duration = _apply_beats(clips, limits, grid if beat_times is None else beat_times, max_shift_sec)
@@ -606,7 +612,7 @@ def compile_project_timeline(plan, project_dir, out_dir=None, *, beat_times=None
     _write_manifest(manifest, clips)
     atomic_write_text(clips_path, json.dumps(clips, ensure_ascii=False, indent=2))
     return dict(manifest_path=str(manifest), clips_path=str(clips_path), clips=clips,
-                duration_sec=duration, audio_path=audio)
+                duration_sec=duration, audio_path=audio, beat_grid=native or None)
 
 
 def upscale_frame_directory(frames_dir, out_dir, mode="tvc_trailer", allow_over_300=False):
@@ -756,7 +762,20 @@ def assemble_timeline(plan, timeline, out_mp4, *, preview=False, prefer_nvenc=Tr
     return dest
 
 
-def export_jianying_draft_minimal(plan, resolved_clips, out_draft_dir, *, audio_path=None):
+def export_lyric_srt(grid, target):
+    if __package__:
+        from .stage1 import lyric_cues
+    else:
+        from stage1 import lyric_cues
+    cues = [f"{i}\n{_timestamp(start / 1000)} --> {_timestamp(end / 1000)}\n{line}\n\n"
+            for i, (start, end, line) in enumerate(lyric_cues(grid), 1)]
+    if not cues:
+        raise ValueError("No timed lyrics found")
+    return atomic_write_text(target, "".join(cues))
+
+
+def export_jianying_draft_minimal(plan, resolved_clips, out_draft_dir, *, audio_path=None,
+                                   beat_grid=None, project_dir=None):
     errors = validate_project_plan(plan, out_draft_dir)
     if errors:
         raise ValueError("\n".join(errors))
@@ -825,7 +844,33 @@ def export_jianying_draft_minimal(plan, resolved_clips, out_draft_dir, *, audio_
             if round(length*1e6) > 0:
                 add("asmr", clip["asmr_path"], round(offset*1e6), round(length*1e6), round(source*1e6))
         time += duration
-    bgm = audio_path or plan.get("ecosystem_links", {}).get("external_bgm_path")
+    links = plan.get("ecosystem_links", {})
+    bgm = audio_path or links.get("external_bgm_path")
+    if project_dir is not None:
+        root = Path(project_dir).resolve()
+        if bgm:
+            bgm = readonly_input(root, bgm, [bgm])
+        if beat_grid is None and links.get("muse_wish_project_json"):
+            beat_grid = {}
+            _timeline_music(root, links, None, None, total, True, native_out=beat_grid)
+    if beat_grid and beat_grid.get("words"):
+        if __package__:
+            from .stage1 import lyric_cues
+        else:
+            from stage1 import lyric_cues
+        lyrics = dict(id=uid(), type="text", name="MuseWish", segments=[])
+        for start_ms, end_ms, text in lyric_cues(beat_grid):
+            start = start_ms * 1000
+            duration = min(end_ms * 1000, time) - start
+            if duration <= 0:
+                continue
+            text_id = uid()
+            materials.setdefault("texts", []).append(dict(id=text_id, type="text",
+                content=json.dumps({"text": text}, ensure_ascii=False)))
+            lyrics["segments"].append(dict(id=uid(), material_id=text_id,
+                target_timerange=dict(start=start, duration=duration), source_timerange=dict(start=0, duration=duration)))
+        if lyrics["segments"]:
+            tracks["lyrics"] = lyrics
     if bgm:
         add("bgm", bgm, 0, time)
     draft_id = uid()
@@ -840,4 +885,6 @@ def export_jianying_draft_minimal(plan, resolved_clips, out_draft_dir, *, audio_
     atomic_write_text(content_dest, json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     atomic_write_text(meta_dest, json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     export_srt_subtitles(plan, [by_id[s["shot_id"]] for s in plan["shots"]], _within(dest, dest / "subtitles.srt"))
+    if "lyrics" in tracks:
+        export_lyric_srt(beat_grid, _within(dest, dest / "lyrics.srt"))
     return dest
