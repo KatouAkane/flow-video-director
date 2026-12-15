@@ -136,6 +136,23 @@ class StageOne(unittest.TestCase):
         with self.assertRaises(ValueError):
             stage1.character_card({"characters": [hero, hero]})
 
+    def test_bunko_unicode_card_identity_roundtrip(self):
+        slug = "星乃-01"
+        internal = "card_" + hashlib.sha256(slug.encode()).hexdigest()[:24]
+        hero = dict(id=internal, card_id=slug, name_zh="Iris", locked_ref_image="iris_character_sheet.png",
+                    palette_hex={"swatch_0": "#123456", "swatch_1": "#ABCDEF"})
+        envelope = dict(json.loads(CARD), id=slug, character=hero, schema_version="2.0.0", book_id="book01")
+        for name, data in (("iris.character-card.json", envelope), ("visual_dna.json", {"characters": [hero]})):
+            path = self.put(name, json.dumps(data, ensure_ascii=False))
+            for requested in (None, slug, internal):
+                result = quote_gate.resolve_bunko_visual_dna(path, requested)
+                self.assertEqual(result["character_id"], requested or slug)
+                self.assertEqual(result["palette_hex"], hero["palette_hex"])
+        with self.assertRaises(ValueError):
+            stage1.character_card(dict(envelope, id="different"))
+        with self.assertRaises(ValueError):
+            stage1.character_card({"characters": [hero, dict(hero, id="another")]}, slug)
+
     def test_native_directory_and_cli_always_review_only(self):
         with redirect_stdout(io.StringIO()):
             code = director_cli.main(["import-storyboard", "--storyboard", str(self.root),
