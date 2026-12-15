@@ -76,7 +76,9 @@
    - 支持可选读取 `bunko-illustrator` 的 `visual_dna.json`（提取 `locked_ref_image` 与色板）直通动态立绘壁纸管线。
 2. **一鱼两吃（`--making-of`）**：支持一键并行渲染一支「左/上：无水印原画或 12 帧质检分镜表 vs 右/下：实景 4K/50fps 成片」的分屏幕后花絮短片，供直接发 X / 小黑盒技术帖获客。
 3. **单一硬门禁验证命令**：
-   - `python -m unittest discover -s tests -p "test_*.py" -v`（零外部网络、零 `cv2` 依赖，基于 `Pillow + NumPy + stdlib` 100% 离线确定性通过）。
+   - **Windows 本机**：`powershell -NoProfile -ExecutionPolicy Bypass -File .\check.ps1`
+   - **Linux 云端沙盒（`Dot` / CI）**：`python3 -B scripts/check_portable.py`
+   - （零外部网络、零 `cv2` 依赖、零 `__pycache__` 残留，基于 `Pillow + NumPy + stdlib` 100% 离线确定性通过）。
 4. **版本演进规划**：
-   - **`v0.1`（当前）**：`tvc_trailer`（宣传片/商业 TVC）+ `live_wallpaper`（4K 无缝动态壁纸）双核闭环；
-   - **`v0.2`（后续规划）**：扩展 `narrative_cut`（`zahT3/china` `lock.py` 跨镜头几何弧顶锁定多镜叙事短片）与 `colab_3d_v2v`（Colab 无头 Blender 灰白模/线框 + 3DGS 实景相机反求 → Flow V2V 实拍化）。
+   - **`v0.1`（已完成）**：`tvc_trailer`（宣传片/商业 TVC）+ `live_wallpaper`（4K 无缝动态壁纸）双核闭环；
+   - **`v0.2`（已完成）**：扩展 `narrative_cut`（跨镜头几何弧顶锁定多镜叙事短片）与 `colab_3d_v2v`（声明式 3D 运镜与双模云端 ComfyUI 透明代理桥）。

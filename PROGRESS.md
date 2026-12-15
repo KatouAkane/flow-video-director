@@ -1,7 +1,7 @@
 # PROGRESS — `flow-video-director`
 
-- **当前阶段**：**`v0.2.0` 四模式全栈导演台已封版热部署**（新增 `narrative_cut` 时空双锁叙事引擎、Studio 洋葱皮靶心与非破坏异步后期台、`pack_03_narrative_cinema` 三画幅电影动效包、`colab_3d_v2v` 0 算力线框预演与无头 Blender 编译器，以及 2TB Google Drive 双模云端 ComfyUI + 本机 `127.0.0.1:8188` 透明鉴权代理桥；`128/128` 单测 + 真机浏览器双轨验收 `PASS`）
-- **单一硬门禁**：`powershell -NoProfile -ExecutionPolicy Bypass -File .\check.ps1`（Python 3.12 下 `128/128` 单测全绿，零 `cv2` / 零外网依赖 / 零字节码残留）
+- **当前阶段**：**`v0.2.0` 四模式全栈导演台已封版热部署 + `Stage 0` 上云净基线就绪**（补齐跨平台 Linux 同源门禁 `scripts/check_portable.py` 与 `.codex/config.toml`；`128/128` 单测 + 真机浏览器双轨验收 `PASS`）
+- **单一硬门禁**：Windows `powershell -NoProfile -ExecutionPolicy Bypass -File .\check.ps1` ｜ Linux `python3 -B scripts/check_portable.py`（`128/128` 单测全绿，零 `cv2` / 零外网依赖 / 零字节码残留）
 
 ## 里程碑清单
 
