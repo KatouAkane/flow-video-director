@@ -1,0 +1,3 @@
+# Dependencies used by the offline portable gate and rendering tools.
+Pillow
+numpy
