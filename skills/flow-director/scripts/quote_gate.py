@@ -517,24 +517,21 @@ def compile_veo_prompt(shot, mode):
     return "\n".join(f"{key}: {text}" for key, text in prompt_blocks(shot, mode))
 
 
-def resolve_bunko_visual_dna(visual_dna_path, character_id, *, reference_resolver=None):
-    path = Path(visual_dna_path).resolve()
-    dna = json.loads(path.read_text(encoding="utf-8-sig"))
-    characters = dna.get("characters") if isinstance(dna, dict) else None
-    if isinstance(characters, dict):
-        character = characters.get(character_id)
-    elif isinstance(characters, list):
-        character = next((c for c in characters if isinstance(c, dict) and c.get("id") == character_id), None)
+def resolve_bunko_visual_dna(visual_dna_path, character_id=None, *, reference_resolver=None):
+    """Resolve an explicit Bunko character or a single Comfy/Bunko card."""
+    if __package__:
+        from .stage1 import character_card, read_json
     else:
-        raise ValueError("Expected visual_dna.characters")
-    if not isinstance(character, dict):
-        raise ValueError(f"Unknown bunko character: {character_id}")
-    ref = character.get("locked_ref_image")
-    if not isinstance(ref, str) or not ref.strip():
-        raise ValueError(f"{character_id}: missing locked_ref_image")
-    image = reference_resolver(path.parent, ref) if reference_resolver else (path.parent / ref).resolve()
-    return dict(character_id=character_id, locked_ref_image=str(image),
-                palette_hex=character.get("palette_hex", {}))
+        from stage1 import character_card, read_json
+    path = Path(visual_dna_path)
+    character_id, ref, palette = character_card(read_json(path), character_id)
+    root = path.resolve().parent
+    image = root / ref
+    if image.resolve() != image or not image.is_relative_to(root):
+        raise ValueError("Image reference cannot leave the character package or follow redirects")
+    if reference_resolver:
+        image = reference_resolver(root, ref)
+    return dict(character_id=character_id, locked_ref_image=str(image), palette_hex=palette)
 
 
 def render_director_board_html(plan, quote, out_path, *, plan_path=None):
