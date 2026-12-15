@@ -149,7 +149,11 @@ def _resolve_project_audio(project, project_dir):
     return str(candidates[0]) if candidates else None
 
 
-def load_beat_grid(muse_wish_json=None, wav_path=None, duration_sec=22.0):
+def load_beat_grid(muse_wish_json=None, wav_path=None, duration_sec=None):
+    # Native grids own their full duration; only legacy inputs default to 22 s.
+    requested_duration = duration_sec
+    if duration_sec is None:
+        duration_sec = 22.0
     if not np.isfinite(duration_sec) or duration_sec < 0:
         raise ValueError("Expected a nonnegative duration")
     audio = str(wav_path) if wav_path else None
@@ -172,7 +176,7 @@ def load_beat_grid(muse_wish_json=None, wav_path=None, duration_sec=22.0):
                     from .stage1 import native_grid
                 else:
                     from stage1 import native_grid
-                return native_grid(project, duration_sec, audio)
+                return native_grid(project, requested_duration, audio)
             if isinstance(project.get("blueprint"), dict):
                 blueprint = project["blueprint"]
             resolved = _resolve_project_audio(project, path.parent)
