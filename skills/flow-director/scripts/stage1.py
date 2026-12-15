@@ -126,10 +126,18 @@ def character_card(data, character_id=None):
         rows = roster
     else:
         rows = [data.get("character", data)]
-    matches = [v for v in rows if isinstance(v, dict) and (character_id is None or v.get("id") == character_id)]
+    # Bunko may use a deterministic ASCII ID internally while retaining the
+    # original Comfy slug (including Unicode) as card_id. Neither is a path.
+    matches = [v for v in rows if isinstance(v, dict)
+               and (character_id is None or character_id in (v.get("id"), v.get("card_id")))]
     if len(matches) != 1 or not isinstance(matches[0].get("id"), str) or not matches[0]["id"].strip():
         raise ValueError("Expected exactly one matching character")
     row = matches[0]
+    public = row.get("card_id") or row["id"]
+    if not isinstance(public, str) or not public.strip():
+        raise ValueError("Invalid public character ID")
+    if "character" in data and "id" in data and data["id"] != public:
+        raise ValueError("Character card has inconsistent identities")
     ref = row.get("locked_ref_image") or row.get("referenceImage")
     if not isinstance(ref, str) or not ref.strip():
         raise ValueError(f"{row['id']}: missing locked_ref_image")
@@ -143,8 +151,9 @@ def character_card(data, character_id=None):
         colors = {f"color_{i}": v for i, v in enumerate(colors)}
     if not isinstance(colors, dict):
         raise ValueError("Invalid palette")
-    return row["id"], ref, {k: v for k, v in colors.items() if isinstance(v, str)
-                             and re.fullmatch(r"#[a-fA-F0-9]{6}", v)}
+    palette = {k: v for k, v in colors.items() if isinstance(v, str)
+               and re.fullmatch(r"#[a-fA-F0-9]{6}", v)}
+    return character_id or public, ref, palette
 
 
 def _text(value, fallback):
