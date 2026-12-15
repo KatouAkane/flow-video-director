@@ -176,7 +176,9 @@ def storyboard_plan(source, *, project_id=None, links=None, character_id=None):
         if character_id:
             shot["character_id"] = character_id
         shots.append(shot)
-    fps = meta.get("fps", rows[0].get("fps", 60))
+    # Comfy preview cadence is not an output frame rate. Keep exact cue durations.
+    source_fps = rows[0].get("fps", 60)
+    fps = meta.get("fps", 24 if source_fps in (8, 12, 16) else source_fps)
     plan = dict(project_id=project_id or meta.get("project_id", "comfy_import"),
                 title=_text(meta.get("title"), "Comfy storyboard"), mode="narrative_cut",
                 provider="flow_inbox", fps=fps, aspect_ratio=meta.get("aspect_ratio", "16:9"),
@@ -190,6 +192,10 @@ def storyboard_plan(source, *, project_id=None, links=None, character_id=None):
 
 def write_import(plan, out):
     """Publish a new review-only plan, never replace an active production plan."""
+    plan = {**plan, "quote_budget": {"approved_by_user": False, "double_confirmed": False}}
+    errors = quote_gate.validate_project_plan(plan)
+    if errors:
+        raise ValueError("\n".join(errors))
     dest = quote_gate.output_path(out)
     if dest.name != "video_project.json":
         dest = dest / "video_project.json"
@@ -208,8 +214,8 @@ def import_storyboard(source, out, *, project_id=None, beat_grid=None, card=None
     """Local CLI: explicit files or conventional sidecars next to the timeline."""
     source = Path(source)
     if source.is_dir():
-        names = ("timeline.json", "storyboard.json", "storyboard_timeline.json")
-        candidates = [source / n for n in names if (source / n).is_file()]
+        names = {source / "timeline.json", source / "storyboard.json", *source.glob("*_timeline.json")}
+        candidates = [p for p in names if p.is_file()]
         if len(candidates) != 1:
             raise ValueError("Specify a single storyboard file")
         source = candidates[0]
