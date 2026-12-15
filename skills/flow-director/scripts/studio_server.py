@@ -16,7 +16,7 @@ from PIL import Image
 from . import audio_sync, clean_patch, fast_assembler, frame_qa, narrative_lock, pack_renderer, quote_gate
 from .director_board import board_page
 from .colab_bridge import ColabLoopbackBridge
-from . import camera_rig_3d, colab_burst
+from . import camera_rig_3d, colab_burst, stage1
 
 POST_ACTIONS = ("rig-preview", "clean-patch", "close-loop", "extract-tail", "arc-lock", "render-pack", "making-of")
 JOBS = POST_ACTIONS + ("qa", "preview", "assemble", "export-draft")
@@ -409,6 +409,15 @@ class Studio:
         plan = self.read_plan()
         if plan != self.plan:
             raise ValueError("工程单已被外部修改，请重启 Studio 后确认新报价")
+        if action == "import-storyboard":
+            # Accept data, not paths. A fresh destination never replaces the active plan.
+            if set(data) - {"storyboard", "project_id", "shots", "timeline", "title", "fps", "aspect_ratio"}:
+                raise ValueError("Unexpected import option")
+            draft = stage1.storyboard_plan(data.get("storyboard", data), project_id=data.get("project_id"))
+            folder = self.path("work", "imports", secrets.token_hex(12))
+            path = stage1.write_import(draft, folder)
+            return dict(video_project=path.relative_to(self.root).as_posix(),
+                        quote=quote_gate.estimate_quote(draft))
         sid = data.get("shot_id")
         if action in POST_ACTIONS:
             return self.postprocess(action, plan, data)
@@ -432,7 +441,8 @@ class Studio:
         timeline = fast_assembler.compile_project_timeline(plan, self.root, sandbox=True)
         if action == "export-draft":
             path = fast_assembler.export_jianying_draft_minimal(
-                plan, timeline["clips"], self.path("jianying_draft"), audio_path=timeline["audio_path"])
+                plan, timeline["clips"], self.path("jianying_draft"), audio_path=timeline["audio_path"],
+                beat_grid=timeline.get("beat_grid"))
         else:
             preview = action == "preview"
             dest = self.path("output", "preview.mp4" if preview else f"master_{plan.get('target_resolution', '4k')}.mp4")
@@ -480,6 +490,10 @@ class StudioHandler(BaseHTTPRequestHandler):
         if self.headers.get("Host") != host or self.headers.get("Origin", "http://" + host) != "http://" + host:
             return self.send_json({"error": "Invalid Host or Origin"}, 403)
         url = urlsplit(self.path)
+        if self.command == "GET" and url.path == "/api/health":
+            # Host/Origin checked above. Never expose project, token or local state.
+            return self.send_json(dict(ok=True, status="ok", service="flow-video-director",
+                                       version="0.2.1", protocols=[stage1.GRID]))
         if self.command == "GET" and url.path in ("/", "/director_board.html"):
             page = studio.page().encode()
             self.headers_for(200, "text/html; charset=utf-8", len(page))
@@ -513,13 +527,16 @@ class StudioHandler(BaseHTTPRequestHandler):
                     shutil.copyfileobj(stream, self.wfile)
                 return
         elif url.path in ("/api/colab", "/api/job", "/api/qa", "/api/watermark", "/api/approve",
-                           "/api/preview", "/api/assemble", "/api/export-draft"):
+                           "/api/preview", "/api/assemble", "/api/export-draft", "/api/import-storyboard"):
             size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= 8192 or self.headers.get_content_type() != "application/json":
-                return self.send_json({"error": "Expected a JSON object of 1–8192 bytes"}, 400)
+            limit = 1024 * 1024 if url.path == "/api/import-storyboard" else 8192
+            if not 0 < size <= limit or self.headers.get_content_type() != "application/json":
+                return self.send_json({"error": f"Expected a JSON object of 1–{limit} bytes"}, 400)
             body = self.rfile.read(size)
             self._body_consumed = True
             data = json.loads(body)
+            if url.path == "/api/import-storyboard" and isinstance(data, list):
+                data = {"storyboard": data}
             if not isinstance(data, dict):
                 raise ValueError("Expected JSON object")
             if url.path == "/api/colab":
