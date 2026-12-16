@@ -130,6 +130,16 @@ class AnimeBookPvCliTests(unittest.TestCase):
                 with patch.object(project, "rename_noreplace", side_effect=unavailable):
                     with self.assertRaisesRegex(PvInputError, "pv_atomic_no_replace_failed"):
                         project.publish("anime_book-" + "b" * 20, artifacts)
+                real_open = pv_project_fs._open_dir
+
+                def stage_cannot_open(parent, name):
+                    if name.startswith(".pv-stage-"):
+                        raise OSError(errno.EMFILE, "synthetic descriptor limit")
+                    return real_open(parent, name)
+
+                with patch.object(pv_project_fs, "_open_dir", side_effect=stage_cannot_open):
+                    with self.assertRaises(OSError):
+                        project.publish("anime_book-" + "c" * 20, artifacts)
             self.assertEqual(list(out.iterdir()), [already])
             self.assertEqual((already / "keep").read_bytes(), b"synthetic original")
 
