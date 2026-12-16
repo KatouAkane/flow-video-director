@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="flow-token" content="${token}"><link rel="icon" href="data:,">
+<title>${title} · Flow Video Director</title><style>${styles}</style></head>
+<body data-project="${project_id}" data-high="${high}">
+<div class="top"><div class="bar">
+<div class="brand">${icon_slate}</div>
+<div class="identity"><h1>${title}</h1><div>${project_id}　/　${provider}</div></div>
+<div class="lamp push">720p 原生</div><span class="stamp ${approved_class}">${status}</span>
+<div id="progress">复制 0/${shot_count}　归档 0/${shot_count}</div>
+<button class="live" id="cloud-toggle" aria-controls="cloud" aria-expanded="false"><i></i>云端显卡 :${port}</button>
+<div class="group"><button id="view" title="审片双栏" aria-pressed="true">${icon_view}</button>
+<button id="grid" title="紧凑网格" aria-pressed="false">${icon_grid}</button></div>
+<button id="theme-toggle" title="切换明暗主题">${icon_theme}</button></div></div>
+<main><section class="panel live" id="cloud" hidden aria-label="云端显卡">
+<div class="rail"><span class="eyebrow">COLAB / 2 TB DRIVE</span>
+<output id="cloud-status" role="status">未连接</output>
+<button class="push" data-cloud="export-bundle">${icon_export}导出 2TB Drive Notebook 包</button></div>
+<div class="rail"><input id="tunnel" aria-label="隧道地址" placeholder="粘贴云端隧道域名（自动补全 TLS）" spellcheck="false">
+<input type="password" id="secret" aria-label="一次性令牌" placeholder="一次性 Bearer 令牌" autocomplete="off">
+<button data-cloud="connect" class="primary">启动本机代理桥</button></div>
+<div class="rail"><span>断开后云端仍计费</span><button data-cloud="disconnect" disabled>断开本机</button>
+<button data-cloud="teardown" disabled>收工同步 Drive 并销毁实例</button></div></section>
+<header class="section"><h2>分镜时间轴</h2><span class="eyebrow">SEQUENCE 01</span>
+<span class="push">${shot_count_padded} 镜　/　${duration} s　/　${fps} fps　/　${aspect_ratio}　/　${target_resolution}</span></header>
+${timeline}${ledger}
+<header class="section"><h2>分镜审片</h2><span class="eyebrow">SHOT LIST</span>
+<span class="push" id="inbox"></span></header><div id="shots">${cards}</div></main>
+<aside><div id="job-bar" role="status" hidden><span></span>
+<progress max="100" value="0" aria-label="任务进度"></progress><output></output></div>
+<div class="dock"><span class="eyebrow">MASTER <b>/</b> 交付</span>
+<div class="offline"><button data-copy="#commands">${icon_copy}复制 CLI 流水线</button>
+<button data-open>查看命令</button></div>
+<div class="live"><button data-action="approve" class="primary" ${approval_disabled}>${icon_tick}批准 Gate 0 报价</button>
+<button data-action="preview">${icon_play}2s 极速预览</button>
+<button data-action="assemble">${icon_export}${resolution_label} NVENC 正式合片</button>
+<button data-action="making-of">${icon_view}分屏花絮</button>
+<button data-action="export-draft">${icon_save}导出剪映草稿</button></div></div></aside>
+<dialog id="modal" aria-labelledby="modal-title"><div class="modal-bar">
+<strong id="modal-title"></strong><button data-close aria-label="关闭">${icon_close}</button></div>
+<img hidden alt="12 帧接触表"><video hidden controls></video>
+<pre id="commands">${commands}</pre></dialog>
+<div id="toast" role="status" hidden></div>
+<script type="application/json" id="flow-board-state">${bootstrap}</script>
+<script>${script}</script></body></html>
