@@ -19,6 +19,7 @@ from .colab_bridge import ColabLoopbackBridge
 from . import camera_rig_3d, colab_burst, stage1
 from .f1_flow_ingredients_pack import ManualIngredientsPack
 from .f1_studio_manual import F1RequestError, ManualRuntime, parse_f1_body
+from .pv_studio import BODY_LIMIT as PV_BODY_LIMIT, PvStudioError, StudioPv, parse_request as parse_pv_request
 
 POST_ACTIONS = ("rig-preview", "clean-patch", "close-loop", "extract-tail", "arc-lock", "render-pack", "making-of")
 JOBS = POST_ACTIONS + ("qa", "preview", "assemble", "export-draft")
@@ -47,6 +48,7 @@ class Studio:
         self.cloud_lock = threading.Lock()
         self.closed = False
         self.f1_manual = None if f1_source is None else ManualRuntime(self.root, self.source, f1_source)
+        self.pv_studio = StudioPv.prepared(self.root, self.source, self.plan)
 
     def disconnect(self):
         if self.bridge:
@@ -115,16 +117,26 @@ class Studio:
         action = data.get("action")
         if action not in JOBS:
             raise ValueError("Unknown job action")
+        return self._queue(action, data)
+
+    def submit_pv(self, request):
+        if self.pv_studio is None:
+            raise PvStudioError("pv_studio_unavailable", 503)
+        return self._queue("pack04", request)
+
+    def _queue(self, action, data):
         job_id = secrets.token_hex(12)
         receipt = dict(job_id=job_id, status="running", action=action)
         with self.job_guard:
             if not self.lock.acquire(blocking=False):
                 return None
-            self.jobs[job_id] = dict(receipt, stage="queued", progress_pct=0, result=None, error=None)
             try:
+                if action == "pack04":
+                    data = self.pv_studio.consume(data)
+                self.jobs[job_id] = dict(receipt, stage="queued", progress_pct=0, result=None, error=None)
                 threading.Thread(target=self._worker, args=(job_id, action, data), daemon=True).start()
-            except RuntimeError:
-                self.jobs.pop(job_id)
+            except BaseException:
+                self.jobs.pop(job_id, None)
                 self.lock.release()
                 raise
             if len(self.jobs) > 32:
@@ -135,7 +147,10 @@ class Studio:
         outcome = dict(status="failed", stage="failed", error="Worker interrupted")
         try:
             self.progress(action, 10)
-            result = self.update(action, data)
+            if action == "pack04":
+                result = self.pv_studio.materialize(self.plan, data)
+            else:
+                result = self.update(action, data)
         except Exception as exc:
             outcome["error"] = str(exc) or type(exc).__name__
         else:
@@ -488,6 +503,50 @@ class StudioHandler(BaseHTTPRequestHandler):
         self.headers_for(status, "application/json; charset=utf-8", len(body))
         self.wfile.write(body)
 
+    def log_request(self, code="-", size="-"):
+        # Never echo PV query content, cookies, review IDs, or payloads into the access log.
+        if getattr(self, "path", "").partition("?")[0] == "/api/pv":
+            self.log_message('"local /api/pv" %s %s', str(code), str(size))
+        else:
+            super().log_request(code, size)
+
+    def handle_pv(self, studio, host, url):
+        if (self.headers.get_all("Origin") != ["http://" + host]
+                or self.headers.get_all("Host") != [host]
+                or len(self.headers.get_all("X-Flow-Token", [])) != 1):
+            return self.send_json({"error": "pv_local_origin_required"}, 403)
+        lengths = self.headers.get_all("Content-Length", [])
+        if (url.query or self.headers.get_all("Transfer-Encoding") or len(lengths) != 1
+                or not re.fullmatch(r"[0-9]{1,4}", lengths[0]) or not 0 < int(lengths[0]) <= PV_BODY_LIMIT
+                or self.headers.get_content_type() != "application/json"
+                or len(self.headers.get_all("Content-Type", [])) != 1):
+            return self.send_json({"error": "pv_bad_request"}, 400)
+        if studio.pv_studio is None:
+            return self.send_json({"error": "pv_studio_unavailable"}, 503)
+        try:
+            self.connection.settimeout(5)
+            size = int(lengths[0])
+            raw = self.rfile.read(size)
+            if len(raw) != size:
+                raise PvStudioError("pv_bad_request", 400)
+            request = parse_pv_request(raw)
+            if request.op == "materialize":
+                job = studio.submit_pv(request)
+                if job is None:
+                    return self.send_json({"error": "pv_studio_busy"}, 409)
+                return self.send_json(job, 202)
+            if not studio.lock.acquire(blocking=False):
+                return self.send_json({"error": "pv_studio_busy"}, 409)
+            try:
+                view = studio.pv_studio.review(studio.plan, request)
+            finally:
+                studio.lock.release()
+        except TimeoutError:
+            return self.send_json({"error": "pv_bad_request"}, 400)
+        except PvStudioError as exc:
+            return self.send_json({"error": exc.code}, exc.status)
+        return self.send_json(view)
+
     def handle_f1_manual(self, studio, host, url):
         if self.headers.get("Origin") != "http://" + host:
             return self.send_json({"error": "Invalid Host or Origin"}, 403)
@@ -522,7 +581,8 @@ class StudioHandler(BaseHTTPRequestHandler):
         return self.send_json(result)
 
     def handle_request(self):
-        self._body_consumed = False
+        # A refused PV request closes without draining an unverified body.
+        self._body_consumed = self.path.partition("?")[0] == "/api/pv"
         studio = self.server.studio
         host = f"127.0.0.1:{self.server.server_port}"
         if self.headers.get("Host") != host or self.headers.get("Origin", "http://" + host) != "http://" + host:
@@ -541,6 +601,8 @@ class StudioHandler(BaseHTTPRequestHandler):
             return self.send_json({"error": "Invalid X-Flow-Token"}, 403)
         if self.command == "POST" and url.path == "/api/f1/manual":
             return self.handle_f1_manual(studio, host, url)
+        if self.command == "POST" and url.path == "/api/pv":
+            return self.handle_pv(studio, host, url)
         if self.command == "GET":
             if url.path == "/api/colab":
                 return self.send_json(studio.colab())
