@@ -17,6 +17,8 @@ from . import audio_sync, clean_patch, fast_assembler, frame_qa, narrative_lock,
 from .director_board import board_page
 from .colab_bridge import ColabLoopbackBridge
 from . import camera_rig_3d, colab_burst, stage1
+from .f1_flow_ingredients_pack import ManualIngredientsPack
+from .f1_studio_manual import F1RequestError, ManualRuntime, parse_f1_body
 
 POST_ACTIONS = ("rig-preview", "clean-patch", "close-loop", "extract-tail", "arc-lock", "render-pack", "making-of")
 JOBS = POST_ACTIONS + ("qa", "preview", "assemble", "export-draft")
@@ -31,7 +33,7 @@ def load(path):
 
 
 class Studio:
-    def __init__(self, plan_path, project_dir):
+    def __init__(self, plan_path, project_dir, *, f1_source=None):
         self.root = quote_gate.output_path(project_dir)
         self.source = self.path(Path(plan_path).absolute())
         if self.source.suffix.lower() != ".json":
@@ -44,6 +46,7 @@ class Studio:
         self.bridge = None
         self.cloud_lock = threading.Lock()
         self.closed = False
+        self.f1_manual = None if f1_source is None else ManualRuntime(self.root, self.source, f1_source)
 
     def disconnect(self):
         if self.bridge:
@@ -462,13 +465,15 @@ class StudioHandler(BaseHTTPRequestHandler):
             self.rfile.read(length)
             self._body_consumed = True
 
-    def headers_for(self, status, mime, length):
+    def headers_for(self, status, mime, length, *, f1_zip=False):
         self._drain_request_body()
         self.close_connection = True
         self.send_response(status)
         self.send_header("Connection", "close")
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(length))
+        if f1_zip:
+            self.send_header("Content-Disposition", 'attachment; filename="flow_ingredients.zip"')
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
@@ -482,6 +487,39 @@ class StudioHandler(BaseHTTPRequestHandler):
         body = json.dumps(obj, ensure_ascii=False).encode()
         self.headers_for(status, "application/json; charset=utf-8", len(body))
         self.wfile.write(body)
+
+    def handle_f1_manual(self, studio, host, url):
+        if self.headers.get("Origin") != "http://" + host:
+            return self.send_json({"error": "Invalid Host or Origin"}, 403)
+        if url.query:
+            return self.send_json({"error": "f1_bad_request"}, 400)
+        if studio.f1_manual is None:
+            return self.send_json({"error": "f1_source_unconfigured"}, 503)
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            size = 0
+        if not 0 < size <= 8192 or self.headers.get_content_type() != "application/json":
+            return self.send_json({"error": "f1_bad_request"}, 400)
+        body = self.rfile.read(size)
+        self._body_consumed = True
+        try:
+            if len(body) != size:
+                raise F1RequestError("f1_bad_request")
+            data = parse_f1_body(body)
+            if not studio.lock.acquire(blocking=False):
+                return self.send_json({"error": "f1_busy"}, 409)
+            try:
+                result = studio.f1_manual.handle(studio.plan, data)
+            finally:
+                studio.lock.release()
+        except F1RequestError as exc:
+            return self.send_json({"error": exc.code}, exc.status)
+        if isinstance(result, ManualIngredientsPack):
+            self.headers_for(200, "application/zip", len(result.contents), f1_zip=True)
+            self.wfile.write(result.contents)
+            return
+        return self.send_json(result)
 
     def handle_request(self):
         self._body_consumed = False
@@ -501,6 +539,8 @@ class StudioHandler(BaseHTTPRequestHandler):
             return
         if not secrets.compare_digest(self.headers.get("X-Flow-Token", "").encode(), studio.token.encode()):
             return self.send_json({"error": "Invalid X-Flow-Token"}, 403)
+        if self.command == "POST" and url.path == "/api/f1/manual":
+            return self.handle_f1_manual(studio, host, url)
         if self.command == "GET":
             if url.path == "/api/colab":
                 return self.send_json(studio.colab())
@@ -579,10 +619,10 @@ class StudioServer(ThreadingHTTPServer):
                 self.studio.disconnect()
 
 
-def create_server(plan_path, project_dir, port=8788):
+def create_server(plan_path, project_dir, port=8788, *, f1_source=None):
     if not 0 <= port <= 65535:
         raise ValueError("Invalid port")
-    studio = Studio(plan_path, project_dir)
+    studio = Studio(plan_path, project_dir) if f1_source is None else Studio(plan_path, project_dir, f1_source=f1_source)
     server = StudioServer(("127.0.0.1", port), StudioHandler)
     server.studio = studio
     return server
