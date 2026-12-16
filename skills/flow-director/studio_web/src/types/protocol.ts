@@ -1,5 +1,6 @@
 /** Local Studio wire shapes. The authenticated Python server is authoritative. */
 export type NormPoint = [number, number];
+export type NormAnchor = NormPoint | [number, number, number];
 export type NormRect = [number, number, number, number];
 
 export const POST_JOB_ACTIONS = ["rig-preview", "clean-patch", "close-loop", "extract-tail",
@@ -57,7 +58,7 @@ export interface ShotStatus {
   palette_hex: Record<string, string>;
   can_patch: boolean;
   relay_tail: boolean;
-  arc_anchor_norm: NormPoint | null;
+  arc_anchor_norm: NormAnchor | null;
   wireframe?: boolean;
   media_key?: string;
   qa?: Gate2Report;
@@ -97,7 +98,7 @@ export type StudioJob = ActiveJob | {
 export interface ActionInputs {
   approve: { double_confirmed?: true };
   watermark: { shot_id: string; watermark_box_norm: NormRect };
-  "arc-lock": { shot_id: string; arc_anchor_norm: NormPoint };
+  "arc-lock": { shot_id: string; arc_anchor_norm: NormAnchor };
   "rig-preview": { shot_id: string };
   "clean-patch": { shot_id: string };
   "close-loop": { shot_id: string };
