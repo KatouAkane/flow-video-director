@@ -39,45 +39,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg
       - run: python3 -m pip install --upgrade pip pillow numpy
+      - name: Typecheck and verify the shipped Flow frontend bytes
+        if: ${{ github.ref == 'refs/heads/dot/g4-flow-f0' || (github.event_name == 'pull_request' && github.head_ref == 'dot/g4-flow-f0' && github.event.pull_request.head.repo.full_name == github.repository) }}
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org
+          npm run flow:check
       - run: python3 -B scripts/check_portable.py
       - name: Flow F0 paired renderer benchmark
         if: ${{ github.ref == 'refs/heads/dot/g4-flow-f0' || (github.event_name == 'pull_request' && github.head_ref == 'dot/g4-flow-f0' && github.event.pull_request.head.repo.full_name == github.repository) }}
         run: python3 -B scripts/benchmark_pack_renderer.py
-      - name: Generate pinned Flow F0 npm lock (dev only)
-        if: >-
-          ${{ github.event_name == 'push' && github.ref == 'refs/heads/dot/g4-flow-f0' && github.event.head_commit.message == 'ci(g4): stage Flow F0 frontend bytes' }}
-        run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org
-      - name: Transfer the exact raw Flow F0 npm lock
-        if: >-
-          ${{ github.event_name == 'push' && github.ref == 'refs/heads/dot/g4-flow-f0' && github.event.head_commit.message == 'ci(g4): stage Flow F0 frontend bytes' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          path: package-lock.json
-          archive: false
-          retention-days: 1
-          if-no-files-found: error
-      - name: Typecheck and stage Flow F0 static board in system temp
-        if: >-
-          ${{ github.event_name == 'push' && github.ref == 'refs/heads/dot/g4-flow-f0' && github.event.head_commit.message == 'ci(g4): stage Flow F0 frontend bytes' }}
-        run: |
-          npm ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org
-          npm run flow:types
-          node scripts/build_flow_board.mjs --stage
-      - name: Transfer the exact raw Flow F0 classic board IIFE
-        if: >-
-          ${{ github.event_name == 'push' && github.ref == 'refs/heads/dot/g4-flow-f0' && github.event.head_commit.message == 'ci(g4): stage Flow F0 frontend bytes' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          path: ${{ runner.temp }}/flow-f0-static/board.js
-          archive: false
-          retention-days: 1
-          if-no-files-found: error
-      - name: Transfer the exact raw Flow F0 ordered board CSS
-        if: >-
-          ${{ github.event_name == 'push' && github.ref == 'refs/heads/dot/g4-flow-f0' && github.event.head_commit.message == 'ci(g4): stage Flow F0 frontend bytes' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          path: ${{ runner.temp }}/flow-f0-static/board.css
-          archive: false
-          retention-days: 1
-          if-no-files-found: error
