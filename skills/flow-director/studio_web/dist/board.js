@@ -1,4 +1,4 @@
-/* flow-board-v1 source=7f23163dee62b5c8ee893d349d8ed6b13ed552df9ac878bcf2ef6e02f8dd2236 payload=7eb7040dbca7018bf5bab7dc5bfba2857a1aee4460cdc24c6c7a186e67c5ed50 */
+/* flow-board-v1 source=21fdd5dcf8f15eb5a8e77a45bba920859d99735c3df1fecc7335486fadb67bad payload=85c4bdb35fc7c27308e0f2fed89b6cfc50a818cc99b4318f31d8c9aec01aae60 */
 "use strict";
 "use strict";
 (() => {
@@ -151,6 +151,19 @@
     const [x, y] = decodeTuple(raw, 2);
     return [coordinate(x), coordinate(y)];
   }
+  function decodeAnchor(raw) {
+    const value = JSON.parse(raw ?? "null");
+    if (!Array.isArray(value) || value.length !== 2 && value.length !== 3) {
+      throw new Error("无效的监视器坐标");
+    }
+    const point = [coordinate(value[0]), coordinate(value[1])];
+    if (value.length === 2) return point;
+    const radius = value[2];
+    if (typeof radius !== "number" || !Number.isFinite(radius) || radius < 0.05 || radius > 0.5) {
+      throw new Error("无效的监视器坐标");
+    }
+    return [point[0], point[1], radius];
+  }
   function decodeRect(raw) {
     const [l, t, r, b] = decodeTuple(raw, 4);
     return [coordinate(l), coordinate(t), coordinate(r), coordinate(b)];
@@ -258,7 +271,7 @@
     const svg = find(card, ".overlay[data-anchor]");
     if (!svg) return;
     const target = decodePoint(svg.dataset.target);
-    let anchor = decodePoint(svg.dataset.anchor);
+    const anchor = decodeAnchor(svg.dataset.anchor);
     const maxZoom = Number(svg.dataset.maxZoom);
     const sid = card.dataset.shotCard;
     if (!sid) throw new Error("缺少分镜标识");
@@ -272,14 +285,15 @@
     }
     setMonitorMode(card, svg, "arc");
     setArcTarget(svg, target);
-    const draw = () => drawArc(card, svg, target, anchor, maxZoom);
+    const draw = () => drawArc(card, svg, target, [anchor[0], anchor[1]], maxZoom);
     draw();
     const move = (event) => {
       if (!event.isPrimary || monitor.dataset.mode !== "arc" || !svg.hasPointerCapture(event.pointerId)) return;
       const transform = svg.getScreenCTM();
       if (!transform) return;
       const p = new DOMPoint(event.clientX, event.clientY).matrixTransform(transform.inverse());
-      anchor = [clamp(p.x / w), clamp(p.y / h)];
+      anchor[0] = clamp(p.x / w);
+      anchor[1] = clamp(p.y / h);
       draw();
     };
     svg.addEventListener("pointerdown", (event) => {
@@ -289,7 +303,10 @@
     });
     svg.addEventListener("pointermove", move);
     svg.addEventListener("pointerup", move);
-    must(card, "[data-arc-save]").onclick = () => ports.run("arc-lock", { shot_id: sid, arc_anchor_norm: [anchor[0], anchor[1]] }, () => ports.flash(sid + " 弧顶已保存"));
+    must(card, "[data-arc-save]").onclick = () => {
+      const saved = anchor.length === 3 ? [anchor[0], anchor[1], anchor[2]] : [anchor[0], anchor[1]];
+      return ports.run("arc-lock", { shot_id: sid, arc_anchor_norm: saved }, () => ports.flash(sid + " 弧顶已保存"));
+    };
     bindOnion(card, index, ports);
   }
   function bindMonitorHud(card, index, ports) {
