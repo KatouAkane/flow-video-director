@@ -122,6 +122,8 @@ class AnimeBookPvTests(unittest.TestCase):
         self.assertTrue(scene.comp_layers[1].tracks[0].keys[0].easing)
         self.assertEqual(pack_renderer.PACK_IDS, ("pack_01_tvc_macro", "pack_02_product_launch", "pack_03_narrative_cinema"))
         self.assertNotIn(pv_pack.MODE, quote_gate.ALLOWED_MODES)
+        self.assertEqual(pv_pack._impact_frames([250, 2999], 50, 150), [13, None])
+        self.assertEqual(pv_pack._impact_frames([250, 2999], 60, 180), [15, None])
 
     def test_plan_cannot_add_paths_or_substitute_project_scope_roles_and_bytes(self):
         plan, scope, approved, captured = fixture()
