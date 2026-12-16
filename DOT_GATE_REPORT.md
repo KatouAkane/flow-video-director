@@ -66,3 +66,21 @@ python3 -B scripts/check_portable.py
 额外的[同 CLI、非计时探针 #118](https://github.com/KatouAkane/flow-video-director-dot/actions/runs/49752604045/job/153267522712) 在独立试验分支运行。G1 与 F0 各重跑两次，进入 FFmpeg 前的原始 PNG 各有 9/60 帧不同，首次分别在第 151、153 帧；解码结果分别有 30、31 帧不同。四个成片都保留 60 帧、1 秒和 0 至 59/60 秒的精确时间戳；同一成片重复解码一致。差异在编码前已出现，具体的捕获差异原因尚未定位；探针不计入速度成绩，也没有修改正式渲染行为。
 
 尚未验收 Windows、真实 GPU/NVENC、剪映客户端、外部提供方及实际 4K 硬件吞吐。F0 功能证据可供后续独立工作使用，不会把性能项改成通过。
+
+## G7 / Flow F1–F2：离线规划、本地打包与预演
+
+代码验收：`09da4b3b965545c922dc8072576b691d17775a00`，[Draft #3](https://github.com/KatouAkane/flow-video-director-dot/pull/3) 未合并。精确 [push #231](https://github.com/KatouAkane/flow-video-director-dot/actions/runs/49871782260) / [Draft #232](https://github.com/KatouAkane/flow-video-director-dot/actions/runs/49871794403) 各运行 217 项（198 通过、19 项平台条件跳过）；TypeScript 和生成 JS/CSS 逐字节门禁通过。两次均实际运行合成素材的沙箱 Chromium：F1 四次请求，Pack_04 两次请求，三个本地产物的 SHA-256 与文件一致；未启用时页面没有入口或后台请求，旧报价、QA 和两条 Board GET 路径保留。
+
+### F1：四级离线规划，只有手动 Ingredients ZIP
+
+- Tier 0 是 60 fps 本地代码计划；Tier 1 的 Wan2.2 5B 只接首帧，遇到尾帧拒绝而不静默丢弃；Tier 2 区分 14B 语音驱动与独立的首尾帧计划；Tier 3 的 Veo 3.1 Lite Ingredients 固定 720p/8 秒、16:9 或 9:16。Seedance 2.0/2.5 只生成离线描述，按型号验证互斥参考模式，不发送调用。
+- Gate 0 将项目、当前方案与素材 SHA、日期和费率依据、各币种上限绑定，缺价不按零价，修改、过期、跨范围或重放均不沿用审批。超过配置阈值与 200 积分中的较小值须单独确认；确认只准一次本地打包，不准上传或消费。
+- 受保护的同源 Studio 路由和实际 ZIP 由 [push #155](https://github.com/KatouAkane/flow-video-director-dot/actions/runs/49853510822) / [Draft #156](https://github.com/KatouAkane/flow-video-director-dot/actions/runs/49853546671) 验证；最终 Board 测试验证了报价、两次明确确认，以及一次交付的真实 ZIP 中核准图片字节与清单；打包测试另核对五段提示词与署名。仅显式注入受信本地来源和合成费率；未验证真实费率、供应商账户、上传、消费或生产部署。
+
+### F2：Pack_04 本地 CPU 预演
+
+- 严格场景和确定性采样验证了 35/50 mm 镜头、深度/Alpha 遮罩、6/8 触发与仅干声唇形。参考 3 秒样片走实际 Linux CPU libx264：横屏 64×36、60 fps、180 帧，PTS 0–179000；竖屏 36×64、50 fps、150 帧，PTS 0–178800（时间基均为 1/60000，所有帧核对）。冲击位横屏为 15/45/90（零基帧号 45 对应 750 ms），竖屏为 13/38/75。样片视频不封装音频；字幕和清单是独立文件。
+- 第一对参考运行 #143/#144 的横屏输入 RGB 一致，但跨任务 MP4 与解码 SHA 不同；各自重启可复现，竖屏一致。只固定参考路径的标量色彩转换与单线程、禁汇编、bitexact x264 设置后，[push #145](https://github.com/KatouAkane/flow-video-director-dot/actions/runs/49850768669) / [Draft #146](https://github.com/KatouAkane/flow-video-director-dot/actions/runs/49850785126) 的两种方向都在相同 Linux/编码构建下对齐。该结果不证明跨构建一致，也不定位具体 SIMD 指令。
+- 实际本地所有者 CLI [push #183](https://github.com/KatouAkane/flow-video-director-dot/actions/runs/49858781351) / [Draft #184](https://github.com/KatouAkane/flow-video-director-dot/actions/runs/49858797805) 和当前快照受保护 Studio 路由 [push #193](https://github.com/KatouAkane/flow-video-director-dot/actions/runs/49861445599) / [Draft #194](https://github.com/KatouAkane/flow-video-director-dot/actions/runs/49861461906) 均验证两种方向逐帧 PTS、解码和成片哈希，并精确核对 `preview.mp4`、`lyrics.srt`、`preview.json`。最终双门禁同构建观测的横/竖屏 MP4 SHA-256 分别以 `27996bba`、`14bd8048` 开头，解码以 `703895e6`、`923274de` 开头。当前预审后须另行明确确认，发布不覆盖；Board 只读有限名称和哈希，不提供受保护本地路径或成片下载。
+
+范围：未验收 Windows、GPU、音频混封、进阶特效或通用 Bézier 编辑器。F2 仅证明所测 Linux 合成样片与本地流程，不改变 G4 性能项的 `not_comparable`。
