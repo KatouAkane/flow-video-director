@@ -48,6 +48,7 @@ jobs:
         env:
           FLOW_G4_VISUAL_REQUIRED: ${{ (github.ref == 'refs/heads/dot/g4-flow-f0' || (github.event_name == 'pull_request' && github.head_ref == 'dot/g4-flow-f0' && github.event.pull_request.head.repo.full_name == github.repository)) && '1' || '0' }}
           FLOW_G7_LOCAL_BOARD_REQUIRED: ${{ (github.repository == 'KatouAkane/flow-video-director-dot' && ((github.event_name == 'push' && github.ref == 'refs/heads/dot/g7-flow-f1f2') || (github.event_name == 'pull_request' && github.base_ref == 'main' && github.head_ref == 'dot/g7-flow-f1f2' && github.event.pull_request.head.repo.full_name == github.repository))) && '1' || '0' }}
+          FLOW_G7_SCENE_DRAFT_REQUIRED: ${{ (github.repository == 'KatouAkane/flow-video-director-dot' && ((github.event_name == 'push' && github.ref == 'refs/heads/dot/g7-flow-f1f2') || (github.event_name == 'pull_request' && github.base_ref == 'main' && github.head_ref == 'dot/g7-flow-f1f2' && github.event.pull_request.head.repo.full_name == github.repository))) && '1' || '0' }}
         run: python3 -B scripts/check_portable.py
       - name: Flow F0 paired renderer benchmark
         if: ${{ github.ref == 'refs/heads/dot/g4-flow-f0' || (github.event_name == 'pull_request' && github.head_ref == 'dot/g4-flow-f0' && github.event.pull_request.head.repo.full_name == github.repository) }}
