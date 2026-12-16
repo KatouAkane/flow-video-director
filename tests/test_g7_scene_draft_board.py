@@ -11,7 +11,8 @@ from unittest.mock import patch
 
 from support import ROOT
 from scripts import pack_renderer
-from test_g4_board_visual import FlowG4BoardVisual, js, wait_for
+import test_g4_board_visual as g4_visual
+from test_g4_board_visual import js, wait_for
 
 WEB = ROOT / "skills/flow-director/studio_web"
 CLI = ROOT / "skills/flow-director/scripts/director_cli.py"
@@ -98,7 +99,7 @@ class SceneDraftBoardTests(unittest.TestCase):
                     summary = f"document.querySelector('{DRAFT} summary')"
                     focus(cdp, DRAFT + " summary")
                     self.assertTrue(js(cdp, f"document.hasFocus() && document.activeElement==={summary}"))
-                    FlowG4BoardVisual.key(cdp, " ", 32, physical="Space")
+                    g4_visual.FlowG4BoardVisual.key(cdp, " ", 32, physical="Space")
                     wait_for(cdp, f"document.querySelector('{DRAFT}').open", "keyboard open")
                     type_number(cdp, '[data-control="frame"]', 126)
                     out = lambda key: js(cdp, f"document.querySelector('{DRAFT} [data-role=frame-readout]').dataset.{key}")
