@@ -73,7 +73,7 @@ def pipeline(plan, plan_path, project_dir):
             f"# {cli} serve {args}")
 
 
-def board_page(plan, quote, plan_path, project_dir, token=""):
+def board_page(plan, quote, plan_path, project_dir, token="", *, f1_ui=False, pv_board_plan_id=None):
     studio = bool(token)
     # Validate before inspecting any reference image or assembling output.
     state = build_board_state(plan, quote, studio=studio)
@@ -100,7 +100,15 @@ def board_page(plan, quote, plan_path, project_dir, token=""):
         rows.append(card(plan, shot, i, plan_path.parent, studio, preview_src=src, view=view))
     cards = "".join(rows)
 
+    local_exports = ""
+    if studio and (f1_ui is True or isinstance(pv_board_plan_id, str)):
+        attrs = ' data-f1="1"' if f1_ui is True else ""
+        if isinstance(pv_board_plan_id, str):
+            attrs += ' data-pv-plan="' + esc(pv_board_plan_id) + '"'
+        local_exports = '<section id="flow-local-exports" class="panel" aria-label="本地交付" hidden' + attrs + '></section>'
+
     markup = dict(
+        local_exports=local_exports,
         token=esc(token), title=title, project_id=esc(plan["project_id"]), high=str(int(high)),
         provider=esc(plan["provider"]), approved_class="ok" if approved else "",
         status=status, shot_count=str(len(shots)), port=str(port), shot_count_padded=f"{len(shots):02}",
