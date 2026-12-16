@@ -1,4 +1,4 @@
-import type { NormPoint, NormRect, ShotJobAction } from "./protocol.js";
+import type { NormAnchor, NormPoint, NormRect, ShotJobAction } from "./protocol.js";
 
 export const BOOTSTRAP_ID = "flow-board-state";
 
@@ -8,7 +8,7 @@ export interface BoardMonitorState {
   previewInDom: boolean;
   placeholder: { label: string; headline: string; subline: string; accentHex: string; slate: boolean };
   watermark: { box: NormRect } | null;
-  arc: { target: NormPoint; anchor: NormPoint; maxZoom: number } | null;
+  arc: { target: NormPoint; anchor: NormAnchor; maxZoom: number } | null;
   hasPrevious: boolean;
 }
 
