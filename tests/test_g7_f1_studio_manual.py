@@ -237,6 +237,25 @@ class F1StudioManualTests(unittest.TestCase):
         self.assertEqual(self.request(self.req("confirm", q))[2], {"error": "f1_snapshot_stale"})
         self.assertGreaterEqual(self.rate_reads, 6)
 
+    def test_injected_reader_errors_return_fixed_codes_and_clear_the_intent(self):
+        runtime = self.server.studio.f1_manual
+        trusted = runtime.source
+
+        def failing_reader(*args):
+            raise RuntimeError("synthetic private callback diagnostic")
+
+        for field, code in (("read_manifest", "f1_source_unavailable"), ("read_pricing", "f1_pricing_unavailable")):
+            with self.subTest(field=field):
+                quote = self.approved()
+                runtime.source = replace(trusted, **{field: failing_reader})
+                try:
+                    status, headers, payload = self.request(self.req("export", quote))
+                    self.assertEqual((status, payload), (503, {"error": code}))
+                    self.assertEqual(headers["Cache-Control"], "no-store")
+                finally:
+                    runtime.source = trusted
+                self.assertEqual(self.request(self.req("export", quote))[2], {"error": "f1_intent_unavailable"})
+
     def test_tier_conflicts_are_refused_before_rate_or_media_fallback(self):
         before = self.rate_reads
         self.assertEqual(self.preview((MIX,), "mixed_review")[2], {"error": "reference_roles"})
