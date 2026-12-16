@@ -7,8 +7,10 @@ the encoder gets one private temporary file, deleted before the blob returns.
 """
 from __future__ import annotations
 
+from array import array
 from dataclasses import dataclass, field
 from hashlib import sha256
+from math import ceil, floor
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -22,6 +24,8 @@ MAX_EDGE = 512
 MAX_FRAMES = 240
 MAX_FRAME_PIXELS = 2_000_000  # aggregate, not per frame
 MAX_BLEND_WORK = 12_000_000  # frame pixels times layer count
+MAX_GLOW_WORK = 16_000_000  # charged raster visits across both separable fields
+GLOW_GAIN_SCALE = 1 << 16
 MAX_SPRITE_BYTES = 4 * 1024**2
 MAX_MP4_BYTES = 8 * 1024**2
 RENDER_SECONDS = 30
@@ -46,6 +50,13 @@ class Mp4Blob:
     mime: str = "video/mp4"
 
 
+@dataclass(frozen=True, slots=True)
+class _Glow:
+    core_px: int
+    halo_px: int
+    gain: int
+
+
 def _raster_budget(scene: Scene, fps: int, width: int, height: int) -> int:
     if (type(fps) is not int or fps not in FPS
             or any(type(n) is not int or not 16 <= n <= MAX_EDGE or n % 2 for n in (width, height))
@@ -59,13 +70,28 @@ def _raster_budget(scene: Scene, fps: int, width: int, height: int) -> int:
     return count
 
 
-def _supported(scene: Scene) -> None:
-    if (scene.adjustments or any(fx.kind != "impact_wiggle" for fx in scene.camera.effects)
+def _supported(scene: Scene) -> _Glow | None:
+    if (len(scene.adjustments) > 1 or any(fx.kind != "fake_deep_glow" for fx in scene.adjustments)
+            or any(fx.kind != "impact_wiggle" for fx in scene.camera.effects)
             or any(layer.blur_px != 0 or any(fx.kind != "lip_sync" for fx in layer.effects)
                    or any(track.property == "blur_px" and any(key.value != 0 for key in track.keys)
                           for track in layer.tracks)
                    for layer in scene.comp_layers)):
         raise PreviewError("Effect is not rendered by the local preview")
+    if not scene.adjustments:
+        return None
+    params = dict(scene.adjustments[0].params)
+    gain = floor(params["strength"] * GLOW_GAIN_SCALE + .5)
+    # Keep the two supports distinct even when the input radii are fractional.
+    return _Glow(floor(params["core_px"]), ceil(params["halo_px"]), gain) if gain else None
+
+
+def _check_glow_budget(glow: _Glow, count: int, width: int, height: int) -> None:
+    area = width * height
+    visits = sum(4 * area + radius * (width + height)
+                 for radius in (glow.core_px, glow.halo_px) if radius)
+    if count * (8 * area + 3 * visits) > MAX_GLOW_WORK:
+        raise PreviewError("Local preview glow budget exceeded")
 
 
 def _snapshot(scene: Scene, sprites: dict[str, RgbaSprite]) -> dict[str, RgbaSprite]:
@@ -86,8 +112,65 @@ def _snapshot(scene: Scene, sprites: dict[str, RgbaSprite]) -> dict[str, RgbaSpr
     return snapshot
 
 
+def _tent_axis(source: array, width: int, height: int, radius: int, *, vertical: bool) -> array:
+    # Two sliding boxes of width radius+1 give exact triangular weights.
+    # Keep the padded tail of the first box so zero padding is symmetric.
+    length, lines, stride, hop = ((height, width, width, 1) if vertical else (width, height, 1, width))
+    out = array("Q", [0]) * (width * height)
+    first = array("Q", [0]) * (length + radius)
+    for line in range(lines):
+        start = line * hop
+        total = 0
+        for j in range(length + radius):
+            if j < length:
+                total += source[start + j * stride]
+            if j > radius:
+                total -= source[start + (j - radius - 1) * stride]
+            first[j] = total
+        total = sum(first[:radius + 1])
+        for j in range(length):
+            out[start + j * stride] = total
+            if j + 1 < length:
+                total += first[j + radius + 1] - first[j]
+    return out
+
+
+def _tent(source: array, width: int, height: int, radius: int) -> array:
+    if not radius:
+        return source
+    rows = _tent_axis(source, width, height, radius, vertical=False)
+    return _tent_axis(rows, width, height, radius, vertical=True)
+
+
+def _add_glow(rgba: bytes, rgb: bytearray, width: int, height: int, glow: _Glow) -> None:
+    # Seed only composited highlights. Alpha is applied before blurring so a
+    # transparent or fully matted source cannot bleed into its neighbors.
+    energy = array("H", (
+        max(0, ((54 * rgba[i] + 183 * rgba[i + 1] + 19 * rgba[i + 2] + 128) >> 8) - 128) * rgba[i + 3]
+        for i in range(0, len(rgba), 4)
+    ))
+    if not any(energy):
+        return
+    peak = 127 * 255
+    core_norm, halo_norm = (glow.core_px + 1) ** 4, (glow.halo_px + 1) ** 4
+    den = 4 * GLOW_GAIN_SCALE * core_norm * halo_norm
+    # Per channel, retain a 3:1 narrow core and wider, dimmer halo. Fixed
+    # integer, saturating SDR addition is intentional, not plugin parity.
+    for channel in range(3):
+        seed = array("Q", ((rgba[i * 4 + channel] * weight + peak // 2) // peak
+                           for i, weight in enumerate(energy)))
+        core = _tent(seed, width, height, glow.core_px)
+        halo = _tent(seed, width, height, glow.halo_px)
+        for i, (near, far) in enumerate(zip(core, halo, strict=True)):
+            n = (3 * near * halo_norm + far * core_norm) * glow.gain
+            j = i * 3 + channel
+            rgb[j] = min(255, rgb[j] + (n + den // 2) // den)
+        del core, halo
+
+
 def _rgb_frame(scene: Scene, sprites: dict[str, RgbaSprite], ordinal: int,
-               fps: int, width: int, height: int, audio: AudioCues | None) -> bytes:
+               fps: int, width: int, height: int, audio: AudioCues | None,
+               *, glow: _Glow | None = None) -> bytes:
     state = sample_frame(scene, ordinal, fps, width, height, audio)
     rgba = reference_rgba(state, sprites)
     opaque = bytearray(width * height * 3)
@@ -96,6 +179,8 @@ def _rgb_frame(scene: Scene, sprites: dict[str, RgbaSprite], ordinal: int,
         dst = src // 4 * 3
         for channel, background in enumerate(BACKGROUND_RGB):
             opaque[dst + channel] = (rgba[src + channel] * alpha + background * (255 - alpha) + 127) // 255
+    if glow is not None:
+        _add_glow(rgba, opaque, width, height, glow)
     return bytes(opaque)
 
 
@@ -160,21 +245,24 @@ def render_preview_mp4(document: bytes, sprites: dict[str, RgbaSprite], *, fps: 
                        width: int, height: int, audio: AudioCues | None = None) -> Mp4Blob:
     """Render a complete, short video-only clip at exact source ordinals.
 
-    PCM schedules camera and mouth cues only; audio is never encoded. This
-    supports only the rasterized sampler subset, not deferred visual effects.
+    PCM schedules camera and mouth cues only; audio is never encoded.
+    The sole optional frame-wide adjustment is a two-field Fake Deep Glow;
+    all other deferred visual effects are still refused.
     """
     if type(document) is not bytes:
         raise PreviewError("Expected immutable preview scene bytes")
     scene = parse_scene(document)
     count = _raster_budget(scene, fps, width, height)
-    _supported(scene)
+    glow = _supported(scene)
+    if glow is not None:
+        _check_glow_budget(glow, count, width, height)
     snapshot = _snapshot(scene, sprites)
     deadline = monotonic() + RENDER_SECONDS
     chunks = []
     for ordinal in range(count):
         if monotonic() >= deadline:
             raise PreviewError("Local preview raster timed out")
-        chunks.append(_rgb_frame(scene, snapshot, ordinal, fps, width, height, audio))
+        chunks.append(_rgb_frame(scene, snapshot, ordinal, fps, width, height, audio, glow=glow))
     if monotonic() >= deadline:
         raise PreviewError("Local preview raster timed out")
     source = b"".join(chunks)
