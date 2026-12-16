@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FlowMusicMvPvPreview",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "mode",
+    "pack_id",
+    "project_id",
+    "project_revision",
+    "profile",
+    "bindings"
+  ],
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "Flow/MusicMvPv/1"
+    },
+    "mode": {
+      "type": "string",
+      "const": "music_mv_pv"
+    },
+    "pack_id": {
+      "type": "string",
+      "const": "pack_04_anime_book_pv"
+    },
+    "project_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{1,63}$"
+    },
+    "project_revision": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "profile": {
+      "type": "string",
+      "enum": [
+        "landscape_60",
+        "portrait_50"
+      ]
+    },
+    "bindings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "book_back",
+        "book_cover",
+        "subject_matte",
+        "mouth_closed",
+        "mouth_half",
+        "mouth_open",
+        "eyes_closed",
+        "beat_grid"
+      ],
+      "properties": {
+        "book_back": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+        },
+        "book_cover": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+        },
+        "subject_matte": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+        },
+        "mouth_closed": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+        },
+        "mouth_half": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+        },
+        "mouth_open": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+        },
+        "eyes_closed": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+        },
+        "beat_grid": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+        },
+        "dry_vocal": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+        }
+      }
+    }
+  }
+}
