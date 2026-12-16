@@ -1,0 +1,14 @@
+{
+  "name": "flow-video-director-f0-build",
+  "private": true,
+  "version": "0.0.0",
+  "scripts": {
+    "flow:types": "tsc -p skills/flow-director/studio_web/tsconfig.json --noEmit",
+    "flow:build": "node scripts/build_flow_board.mjs --write",
+    "flow:check": "npm run flow:types && node scripts/build_flow_board.mjs --check"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "typescript": "5.9.3"
+  }
+}
