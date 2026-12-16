@@ -1,0 +1,171 @@
+{
+  "schema": "Flow/comp-scene/1",
+  "duration_ms": 3000,
+  "seed": 17,
+  "assets": [
+    {
+      "id": "book_back",
+      "kind": "rgba"
+    },
+    {
+      "id": "book_cover",
+      "kind": "rgba"
+    },
+    {
+      "id": "subject_matte",
+      "kind": "alpha"
+    },
+    {
+      "id": "mouth_closed",
+      "kind": "rgba"
+    },
+    {
+      "id": "mouth_half",
+      "kind": "rgba"
+    },
+    {
+      "id": "mouth_open",
+      "kind": "rgba"
+    },
+    {
+      "id": "eyes_closed",
+      "kind": "rgba"
+    }
+  ],
+  "camera": {
+    "focal_mm": 35,
+    "position": [
+      0,
+      0,
+      36
+    ],
+    "near_plane": 1,
+    "effects": [
+      {
+        "kind": "impact_wiggle",
+        "frequency_hz": 3,
+        "amp_px": 3,
+        "decay_frames": 2
+      }
+    ]
+  },
+  "comp_layers": [
+    {
+      "id": "paper_depth",
+      "asset": "book_back",
+      "position": [
+        -18,
+        -5,
+        -32
+      ],
+      "scale": [
+        1.5,
+        1.5
+      ],
+      "tracks": {
+        "position": [
+          {
+            "ms": 0,
+            "value": [
+              -18,
+              -5,
+              -32
+            ],
+            "easing": [
+              0.25,
+              0.1,
+              0.25,
+              1
+            ]
+          },
+          {
+            "ms": 2000,
+            "value": [
+              -16,
+              8,
+              -32
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "book_page",
+      "asset": "book_cover",
+      "position": [
+        14,
+        1,
+        -20
+      ],
+      "tracks": {
+        "rotation_deg": [
+          {
+            "ms": 0,
+            "value": -13,
+            "easing": [
+              0.25,
+              0.1,
+              0.25,
+              1
+            ]
+          },
+          {
+            "ms": 1500,
+            "value": 0
+          },
+          {
+            "ms": 3000,
+            "value": 4
+          }
+        ],
+        "scale": [
+          {
+            "ms": 0,
+            "value": [
+              0.65,
+              0.95
+            ]
+          },
+          {
+            "ms": 1500,
+            "value": [
+              1.15,
+              0.95
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "portrait_matte",
+      "asset": "subject_matte",
+      "position": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "id": "portrait",
+      "asset": "mouth_closed",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "matte": {
+        "source_layer": "portrait_matte",
+        "mode": "alpha"
+      },
+      "effects": [
+        {
+          "kind": "lip_sync",
+          "closed": "mouth_closed",
+          "half": "mouth_half",
+          "open": "mouth_open",
+          "blink": "eyes_closed"
+        }
+      ]
+    }
+  ]
+}
