@@ -1,6 +1,7 @@
 """Owner-invoked, review-then-confirm CLI for the bounded Anime Book PV pack."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from hashlib import sha256
 from hmac import compare_digest
@@ -74,7 +75,9 @@ def _acquire(project: Project, review: Review) -> tuple[AssetCapture, ...]:
     return tuple(found)
 
 
-def run_local_preview(project_dir: str, name: str, *, review: bool, approve_snapshot: str | None) -> dict:
+def run_local_preview(project_dir: str, name: str, *, review: bool, approve_snapshot: str | None,
+                      check_selected: Callable[[Project, Review], None] | None = None) -> dict:
+    """Shared owner transaction; the optional Studio guard runs under the same project flock."""
     if not valid_asset_id(name):
         raise PvInputError("pv_logical_plan_id_required")
     if type(review) is not bool or review == (approve_snapshot is not None) or (not review and not valid_digest(approve_snapshot)):
@@ -82,6 +85,8 @@ def run_local_preview(project_dir: str, name: str, *, review: bool, approve_snap
     try:
         with owner_project(project_dir, write=not review) as project:
             snapshot = _owner_review(project, name)
+            if check_selected is not None:
+                check_selected(project, snapshot)
             project.revalidate()
             output_name = f"{name}-{snapshot.digest[:20]}"
             output_dir = "pv/output/" + output_name
@@ -96,6 +101,8 @@ def run_local_preview(project_dir: str, name: str, *, review: bool, approve_snap
             content = pv_pack.assemble_pack_04(snapshot.document, snapshot.scope, snapshot.approved, assets)
             if _owner_review(project, name) != snapshot or _acquire(project, snapshot) != assets:
                 raise PvInputError("pv_input_snapshot_changed_before_publish")
+            if check_selected is not None:
+                check_selected(project, snapshot)
             artifacts = {"preview.mp4": content.mp4, "lyrics.srt": content.srt, "preview.json": content.manifest}
             durable = project.publish(output_name, artifacts)
             return dict(status="published", durability_confirmed=durable, output_directory=output_dir,
