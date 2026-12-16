@@ -84,3 +84,11 @@ python3 -B scripts/check_portable.py
 - 实际本地所有者 CLI [push #183](https://github.com/KatouAkane/flow-video-director-dot/actions/runs/49858781351) / [Draft #184](https://github.com/KatouAkane/flow-video-director-dot/actions/runs/49858797805) 和当前快照受保护 Studio 路由 [push #193](https://github.com/KatouAkane/flow-video-director-dot/actions/runs/49861445599) / [Draft #194](https://github.com/KatouAkane/flow-video-director-dot/actions/runs/49861461906) 均验证两种方向逐帧 PTS、解码和成片哈希，并精确核对 `preview.mp4`、`lyrics.srt`、`preview.json`。最终双门禁同构建观测的横/竖屏 MP4 SHA-256 分别以 `27996bba`、`14bd8048` 开头，解码以 `703895e6`、`923274de` 开头。当前预审后须另行明确确认，发布不覆盖；Board 只读有限名称和哈希，不提供受保护本地路径或成片下载。
 
 范围：未验收 Windows、GPU、音频混封、进阶特效或通用 Bézier 编辑器。F2 仅证明所测 Linux 合成样片与本地流程，不改变 G4 性能项的 `not_comparable`。
+
+### G7 补充：离线运镜草稿与可选双层辉光
+
+- **运镜草稿**（`a39e24df230eb75367a9f4af92076ab88b439bff`）：[push #261](https://github.com/KatouAkane/flow-video-director-dot/actions/runs/49882440641/job/153721588278) 与 [Draft #262](https://github.com/KatouAkane/flow-video-director-dot/actions/runs/49882455721/job/153721632040) 均通过。TypeScript 和生成产物逐字节校验通过：JS 62,244 B、CSS 15,130 B。真实 Chromium 在 1280×800 深色和 460×840 浅色窗口均验证键盘、指针、Bézier 反求 x、35/50 mm、精确帧定位及刷新重置。仅使用内置合成几何，离线预览，不保存、不改变分镜，也不输入 Pack_04。每次 201 项通过（去重后 199 项），19 项 Windows 专属测试跳过。
+- **Fake Deep Glow**（`d423890e7e63ea49086f6ed8b0fdd4026b725f0d`）：[push #265](https://github.com/KatouAkane/flow-video-director-dot/actions/runs/49884802297/job/153729754589) 与 [Draft #266](https://github.com/KatouAkane/flow-video-director-dot/actions/runs/49884812910/job/153729982893) 均通过。仅为 F2 CPU 参考驱动增加一个显式全帧调整：从受透明度和遮罩约束的高光生成独立的窄亮核与宽光晕。独立像素断言验证两层扩散、透明及暗部、画面边缘和超预算拒绝；逐层辉光及其他未实现特效仍拒绝。
+- 同一 Linux/FFmpeg 8.0.1-3ubuntu2 构建上，辉光样片在实际编码、解码和新进程复跑中一致：64×36、35 mm、60 fps 的 6 帧时间戳为 0–5000；36×64、50 mm、50 fps 的 5 帧为 0–4800。两组逐帧校验，时间基均为 1/60000，仅视频。开启辉光改变 RGB、MP4 与解码帧；显式零强度与不启用效果逐字节一致。对照 `a39e24d`，原 F2、Pack_04、所有者 CLI 和受保护 Studio 的八条无辉光校验记录完全一致，覆盖原 RGB/成片/解码与适用的字幕、清单 SHA-256。每次 205 项通过（去重后 203 项），19 项 Windows 专属测试跳过。
+
+两项均只用合成内容，留在未合并的 [Draft #3](https://github.com/KatouAkane/flow-video-director-dot/pull/3)。辉光未接入 Board 或 Pack_04 默认预演；未验收真实素材、4K、Windows、GPU、外部提供方或其他进阶特效。以上不是性能测试，G4 主基准仍为 `not_comparable`。
