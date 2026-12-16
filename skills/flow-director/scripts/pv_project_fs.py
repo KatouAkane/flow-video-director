@@ -124,7 +124,34 @@ class Project:
     def read(self, group: str, name: str, cap: int) -> bytes:
         if group not in ("plans", "approvals", "assets") or not _LEAF.fullmatch(name) or not 1 <= cap <= 3 * 1024**2:
             raise PvInputError("pv_unrecognized_input")
-        parent = self.fds[group]
+        return self._read_regular(self.fds[group], name, cap)
+
+    def read_selected_board(self, parts: tuple[str, ...], cap: int) -> bytes:
+        """Read only the Studio's internally selected plan, never a request path."""
+        if (type(parts) is not tuple or not 1 <= len(parts) <= 12 or not 1 <= cap <= 1024**2
+                or any(type(p) is not str or p in ("", ".", "..") or len(os.fsencode(p)) > 255
+                       or any(ch in "/\\" or ord(ch) < 32 or ord(ch) == 127 for ch in p) for p in parts)
+                or not parts[-1].lower().endswith(".json")):
+            raise PvInputError("pv_selected_board_not_allowed")
+        parent = self.fds["root"]
+        pinned = []
+        with ExitStack() as closing:
+            for name in parts[:-1]:
+                child = _open_dir(parent, name)
+                closing.callback(os.close, child)
+                identity = _identity(child, self.uid, directory=True)
+                if not self.same_mount(identity):
+                    raise PvInputError("pv_cross_mount_directory")
+                pinned.append((parent, name, identity))
+                parent = child
+            source = self._read_regular(parent, parts[-1], cap)
+            for parent, name, identity in pinned:
+                entry = os.stat(name, dir_fd=parent, follow_symlinks=False)
+                if not stat.S_ISDIR(entry.st_mode) or (entry.st_dev, entry.st_ino) != identity[:2]:
+                    raise PvInputError("pv_selected_board_changed")
+            return source
+
+    def _read_regular(self, parent: int, name: str, cap: int) -> bytes:
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=parent)
         with os.fdopen(fd, "rb") as stream:
             if not self.same_mount(_identity(fd, self.uid, directory=False)):
