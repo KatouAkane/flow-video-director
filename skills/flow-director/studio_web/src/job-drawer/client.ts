@@ -10,10 +10,11 @@ export function createStudioClient(root: Document, allowStudio: boolean) {
   const token = root.querySelector<HTMLMetaElement>('meta[name="flow-token"]')?.content ?? "";
   const enabled = Boolean(allowStudio && token && /^https?:$/.test(view?.location.protocol ?? ""));
 
-  async function request(route: string, data?: object): Promise<Response> {
+  async function request(route: string, data?: object, strictLocal = false): Promise<Response> {
     if (!enabled || !view) throw new Error("离线导演板不连接 Studio");
     const headers: Record<string, string> = { "X-Flow-Token": token };
     const options: RequestInit = { headers };
+    if (strictLocal) Object.assign(options, { mode: "same-origin", redirect: "error", cache: "no-store" });
     if (data) {
       options.method = "POST";
       headers["Content-Type"] = "application/json";
@@ -23,7 +24,8 @@ export function createStudioClient(root: Document, allowStudio: boolean) {
     if (!res.ok) {
       const value: unknown = await res.json();
       const message = value && typeof value === "object" && "error" in value ? value.error : null;
-      throw new Error(typeof message === "string" && message ? message : "请求失败");
+      const reason = typeof message === "string" && message ? message : "请求失败";
+      throw new Error(strictLocal && !/^[a-z][a-z0-9_]{1,64}$/.test(reason) ? "local_request_failed" : reason);
     }
     return res;
   }
@@ -31,6 +33,22 @@ export function createStudioClient(root: Document, allowStudio: boolean) {
   async function json<T>(route: string, data?: object): Promise<T> {
     // All routes below are constants or derive a single encoded identifier.
     return await (await request(route, data)).json() as T;
+  }
+
+  async function localJson(route: string, data?: object): Promise<unknown> {
+    return await (await request(route, data, true)).json();
+  }
+
+  async function localZip(intent: string, revision: string): Promise<Blob> {
+    const res = await request("f1/manual", { op: "export", intent, revision }, true);
+    const length = res.headers.get("Content-Length") ?? "";
+    const n = Number(length);
+    if (res.headers.get("Content-Type") !== "application/zip" || !/^\d{1,8}$/.test(length)
+        || n < 22 || n > 16 * 1024 * 1024) throw new Error("invalid_local_zip");
+    const blob = await res.blob();
+    const prefix = new Uint8Array(await blob.slice(0, 4).arrayBuffer());
+    if (blob.size !== n || [0x50, 0x4b, 3, 4].some((v, i) => prefix[i] !== v)) throw new Error("invalid_local_zip");
+    return blob;
   }
 
   const loadMedia: MediaLoader = async (target, kind, sid, variant) => {
@@ -54,6 +72,20 @@ export function createStudioClient(root: Document, allowStudio: boolean) {
     cloudStatus: () => json<CloudStatus>("colab"),
     cloudAction: (data: Exclude<CloudRequest, { action: "export-bundle" }>) => json<CloudStatus>("colab", data),
     exportCloudBundle: () => json<{ notebook: string }>("colab", { action: "export-bundle" }),
+    localExports: {
+      f1Preview: (shotIds: string[]) => localJson("f1/manual", { op: "preview", purpose: "manual_ingredients", shot_ids: shotIds }),
+      f1Confirm: (intent: string, revision: string, challenge?: string) => localJson("f1/manual",
+        { op: "confirm", intent, revision, ...(challenge === undefined ? {} : { challenge }) }),
+      f1Download: localZip,
+      pvReview: (planId: string) => localJson("pv", { op: "review", plan_id: planId }),
+      pvMaterialize: (planId: string, reviewId: string, snapshot: string) => localJson("pv", {
+        op: "materialize", plan_id: planId, review_id: reviewId, snapshot_sha256: snapshot, confirmation: "materialize-local-pv",
+      }),
+      pvJob: (jobId: string) => {
+        if (!/^[a-f0-9]{24}$/.test(jobId)) throw new Error("invalid_pv_job");
+        return localJson("job?job_id=" + encodeURIComponent(jobId));
+      },
+    },
     loadMedia,
   };
 }
