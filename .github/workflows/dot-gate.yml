@@ -48,3 +48,6 @@ jobs:
       - name: Flow F0 paired renderer benchmark
         if: ${{ github.ref == 'refs/heads/dot/g4-flow-f0' || (github.event_name == 'pull_request' && github.head_ref == 'dot/g4-flow-f0' && github.event.pull_request.head.repo.full_name == github.repository) }}
         run: python3 -B scripts/benchmark_pack_renderer.py
+      - name: Flow F0 renderer repeatability diagnosis
+        if: ${{ github.ref == 'refs/heads/dot/g4-flow-f0' || (github.event_name == 'pull_request' && github.head_ref == 'dot/g4-flow-f0' && github.event.pull_request.head.repo.full_name == github.repository) }}
+        run: python3 -B scripts/diagnose_pack_renderer_drift.py
