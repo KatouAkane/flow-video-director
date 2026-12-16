@@ -19,6 +19,7 @@ ALLOWED_ACTIONS = frozenset({
     "validate", "quote", "board", "export-draft", "qa-cutout",
     "qa-frames", "clean-patch", "audio-plan", "colab-pack", "assemble",
     "qa-audio", "close-loop", "build-timeline", "upscale", "serve", "render-pack", "bunko",
+    "render-pv",
 })
 
 
@@ -140,6 +141,15 @@ def parser():
     p.add_argument("--start-frame", type=int, default=0)
     p.add_argument("--frames", type=int)
     p.add_argument("--config", help="Typography JSON 文件")
+    p = commands.add_parser("render-pv", help="本机项目内的 Anime Book PV 预览（Linux，仅显式确认且不覆盖）",
+                            epilog="Provision owner-only pv/plans, pv/approvals, pv/assets and pv/output. "
+                                   "An owner declaration uses Flow/MusicMvPvAssets/1, project_id, project_revision, "
+                                   "plan_sha256 and exact asset_id/role/byte_length/sha256 rows. Use --review first.")
+    p.add_argument("--project-dir", required=True, help="Absolute path to the owner project; no links")
+    p.add_argument("--pv-plan", required=True, help="Logical ID of pv/plans/<id>.json and pv/approvals/<id>.json")
+    intent = p.add_mutually_exclusive_group(required=True)
+    intent.add_argument("--review", action="store_true", help="Review the current declaration without rendering")
+    intent.add_argument("--approve-snapshot", help="Apply the exact reviewed snapshot SHA-256")
     p = commands.add_parser("clean-patch", help="批量回贴序列帧")
     p.add_argument("--frames-dir", required=True)
     p.add_argument("--clean-base", required=True)
@@ -271,6 +281,10 @@ def main(argv=None):
             from .studio_server import serve
             serve(args.plan, args.project_dir, args.port)
             return 0
+        elif action == "render-pv":
+            from .pv_local_cli import run_local_preview
+            result = run_local_preview(args.project_dir, args.pv_plan, review=args.review,
+                                       approve_snapshot=args.approve_snapshot)
         elif action == "render-pack":
             from .pack_renderer import render_pack
             result = render_pack(args.pack, args.out, fps=args.fps, aspect_ratio=args.aspect_ratio,
