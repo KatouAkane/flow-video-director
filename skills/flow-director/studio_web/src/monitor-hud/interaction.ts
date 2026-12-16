@@ -1,11 +1,8 @@
 import { all, find, must } from '../types/dom.js';
-import type { MediaKind, MediaVariant, NormPoint, NormRect } from '../types/protocol.js';
+import type { ActionInputs, MediaKind, MediaVariant, NormAnchor, NormPoint, NormRect } from '../types/protocol.js';
 import { drawArc, drawWatermark, isHudMode, setArcTarget, setMonitorMode } from './render.js';
 
-type HudEdits = {
-  watermark: { shot_id: string; watermark_box_norm: NormRect };
-  'arc-lock': { shot_id: string; arc_anchor_norm: NormPoint };
-};
+type HudEdits = Pick<ActionInputs, 'watermark' | 'arc-lock'>;
 
 export interface MonitorHudPorts {
   readonly cards: readonly HTMLElement[];
@@ -38,6 +35,20 @@ function coordinate(value: unknown): number {
 function decodePoint(raw: string | undefined): NormPoint {
   const [x, y] = decodeTuple(raw, 2);
   return [coordinate(x), coordinate(y)];
+}
+
+function decodeAnchor(raw: string | undefined): NormAnchor {
+  const value: unknown = JSON.parse(raw ?? 'null');
+  if (!Array.isArray(value) || (value.length !== 2 && value.length !== 3)) {
+    throw new Error('无效的监视器坐标');
+  }
+  const point: NormPoint = [coordinate(value[0]), coordinate(value[1])];
+  if (value.length === 2) return point;
+  const radius: unknown = value[2];
+  if (typeof radius !== 'number' || !Number.isFinite(radius) || radius < .05 || radius > .5) {
+    throw new Error('无效的监视器坐标');
+  }
+  return [point[0], point[1], radius];
 }
 
 function decodeRect(raw: string | undefined): NormRect {
@@ -153,7 +164,7 @@ function bindArc(card: HTMLElement, index: number, ports: MonitorHudPorts): void
   const svg = find<SVGSVGElement>(card, '.overlay[data-anchor]');
   if (!svg) return;
   const target = decodePoint(svg.dataset.target);
-  let anchor = decodePoint(svg.dataset.anchor);
+  const anchor = decodeAnchor(svg.dataset.anchor);
   const maxZoom = Number(svg.dataset.maxZoom);
   const sid = card.dataset.shotCard;
   if (!sid) throw new Error('缺少分镜标识');
@@ -167,7 +178,7 @@ function bindArc(card: HTMLElement, index: number, ports: MonitorHudPorts): void
   }
   setMonitorMode(card, svg, 'arc');
   setArcTarget(svg, target);
-  const draw = (): void => drawArc(card, svg, target, anchor, maxZoom);
+  const draw = (): void => drawArc(card, svg, target, [anchor[0], anchor[1]], maxZoom);
   draw();
 
   const move = (event: PointerEvent): void => {
@@ -175,7 +186,8 @@ function bindArc(card: HTMLElement, index: number, ports: MonitorHudPorts): void
     const transform = svg.getScreenCTM();
     if (!transform) return;
     const p = new DOMPoint(event.clientX, event.clientY).matrixTransform(transform.inverse());
-    anchor = [clamp(p.x / w), clamp(p.y / h)];
+    anchor[0] = clamp(p.x / w);
+    anchor[1] = clamp(p.y / h);
     draw();
   };
   svg.addEventListener('pointerdown', (event) => {
@@ -185,9 +197,13 @@ function bindArc(card: HTMLElement, index: number, ports: MonitorHudPorts): void
   });
   svg.addEventListener('pointermove', move);
   svg.addEventListener('pointerup', move);
-  must<HTMLButtonElement>(card, '[data-arc-save]').onclick = () =>
-    ports.run('arc-lock', { shot_id: sid, arc_anchor_norm: [anchor[0], anchor[1]] }, () =>
+  must<HTMLButtonElement>(card, '[data-arc-save]').onclick = () => {
+    // Preserve the optional ring radius used by narrative matching; dragging edits only x/y.
+    const saved: NormAnchor = anchor.length === 3
+      ? [anchor[0], anchor[1], anchor[2]] : [anchor[0], anchor[1]];
+    return ports.run('arc-lock', { shot_id: sid, arc_anchor_norm: saved }, () =>
       ports.flash(sid + ' 弧顶已保存'));
+  };
   bindOnion(card, index, ports);
 }
 
