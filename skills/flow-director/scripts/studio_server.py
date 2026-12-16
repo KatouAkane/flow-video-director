@@ -19,6 +19,7 @@ from .colab_bridge import ColabLoopbackBridge
 from . import camera_rig_3d, colab_burst, stage1
 from .f1_flow_ingredients_pack import ManualIngredientsPack
 from .f1_studio_manual import F1RequestError, ManualRuntime, parse_f1_body
+from .pv_project_assets import PvInputError, valid_asset_id
 from .pv_studio import BODY_LIMIT as PV_BODY_LIMIT, PvStudioError, StudioPv, parse_request as parse_pv_request
 
 POST_ACTIONS = ("rig-preview", "clean-patch", "close-loop", "extract-tail", "arc-lock", "render-pack", "making-of")
@@ -34,7 +35,7 @@ def load(path):
 
 
 class Studio:
-    def __init__(self, plan_path, project_dir, *, f1_source=None):
+    def __init__(self, plan_path, project_dir, *, f1_source=None, pv_board_plan_id=None):
         self.root = quote_gate.output_path(project_dir)
         self.source = self.path(Path(plan_path).absolute())
         if self.source.suffix.lower() != ".json":
@@ -49,6 +50,8 @@ class Studio:
         self.closed = False
         self.f1_manual = None if f1_source is None else ManualRuntime(self.root, self.source, f1_source)
         self.pv_studio = StudioPv.prepared(self.root, self.source, self.plan)
+        self.pv_board_plan_id = (pv_board_plan_id
+                                 if self.pv_studio is not None and valid_asset_id(pv_board_plan_id) else None)
 
     def disconnect(self):
         if self.bridge:
@@ -152,7 +155,12 @@ class Studio:
             else:
                 result = self.update(action, data)
         except Exception as exc:
-            outcome["error"] = str(exc) or type(exc).__name__
+            if action == "pack04":
+                code = str(exc) if isinstance(exc, PvInputError) else ""
+                outcome["error"] = (code if re.fullmatch(r"(?:pv_|invalid_pv_)[a-z0-9_]{1,64}", code, re.ASCII)
+                                    else "pv_local_preview_failed")
+            else:
+                outcome["error"] = str(exc) or type(exc).__name__
         else:
             outcome = dict(status="succeeded", stage="done", progress_pct=100, result=result, error=None)
         finally:
@@ -178,7 +186,8 @@ class Studio:
         for shot in self.plan["shots"]:
             if ref := shot.get("clean_base_image") or shot.get("start_ref_image"):
                 fast_assembler.readonly_input(self.root, ref, [ref], require_external=False)
-        return board_page(self.plan, quote_gate.estimate_quote(self.plan), self.source, self.root, self.token)
+        return board_page(self.plan, quote_gate.estimate_quote(self.plan), self.source, self.root, self.token,
+                          f1_ui=self.f1_manual is not None, pv_board_plan_id=self.pv_board_plan_id)
 
     def shot(self, sid):
         for shot in self.plan["shots"]:
@@ -681,10 +690,11 @@ class StudioServer(ThreadingHTTPServer):
                 self.studio.disconnect()
 
 
-def create_server(plan_path, project_dir, port=8788, *, f1_source=None):
+def create_server(plan_path, project_dir, port=8788, *, f1_source=None, pv_board_plan_id=None):
     if not 0 <= port <= 65535:
         raise ValueError("Invalid port")
-    studio = Studio(plan_path, project_dir) if f1_source is None else Studio(plan_path, project_dir, f1_source=f1_source)
+    studio = (Studio(plan_path, project_dir) if f1_source is None and pv_board_plan_id is None else
+              Studio(plan_path, project_dir, f1_source=f1_source, pv_board_plan_id=pv_board_plan_id))
     server = StudioServer(("127.0.0.1", port), StudioHandler)
     server.studio = studio
     return server
