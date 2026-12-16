@@ -5,12 +5,14 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import struct
 import subprocess
 import tempfile
 import time
+from threading import Thread
 from typing import Protocol
 from urllib.parse import urlsplit
 
@@ -229,19 +231,109 @@ def _captures(cdp, pack, config, width, height, fps, start, count):
         yield png
 
 
-def _encode(images, dest, fps, width, height):
-    ffmpeg = fast_assembler.resolve_tool("ffmpeg")
-    probe = [ffmpeg, "-f", "lavfi", "-i", f"color=size={width}x{height}:rate={fps}"]
-    codec = fast_assembler._encoder(probe, True, False)
-    cmd = [ffmpeg, "-y", "-v", "error", "-f", "image2pipe", "-framerate", str(fps),
-           "-c:v", "png", "-i", "pipe:0", "-c:v", codec, "-pix_fmt", "yuv420p", str(dest)]
-    with subprocess.Popen(cmd, stdin=subprocess.PIPE) as proc:
-        with proc.stdin:
-            for image in images:
-                proc.stdin.write(image)
-        if proc.wait():
-            raise subprocess.CalledProcessError(proc.returncode, cmd)
-    return codec
+_NVENC_UNAVAILABLE = (
+    "cannot load libcuda.so", "cannot load nvcuda.dll",
+    "cannot load libnvidia-encode.so", "cannot load nvencodeapi64.dll",
+    "cannot load nvencodeapi.dll", "no capable devices found",
+    "no nvenc capable devices found", "driver does not support the required nvenc api version",
+    "cuda_error_no_device", "no cuda-capable device is detected",
+    "openencodesessionex failed: unsupported device", "openencodesessionex failed: no encode device",
+)
+
+
+def _nvenc_unavailable(stderr):
+    text = stderr.decode("utf-8", errors="replace").casefold()
+    # Even a genuine encoder diagnostic must not hide a separate input or I/O failure.
+    if any(reason in text for reason in ("error while decoding", "invalid data found when processing input",
+                                        "no space left on device", "permission denied", "read-only file system")):
+        return False
+    for raw in text.splitlines():
+        line = raw.strip()
+        message = re.sub(r"^\[[a-z]+#\d+(?::\d+)?\s+@\s+(?:0x)?[a-f0-9]+\]\s+", "", line)
+        for quote in ("'", '"'):
+            name = f"{quote}h264_nvenc{quote}"
+            if message in (f"unknown encoder {name}", f"encoder {name} not found"):
+                return True
+        if (re.match(r"\[(?:[a-z]+#\d+:\d+/)?h264_nvenc\s+@\s+(?:0x)?[a-f0-9]+\]\s+", line)
+                and any(reason in line for reason in _NVENC_UNAVAILABLE)):
+            return True
+    return False
+
+
+def _feed_pngs(stream, images):
+    pipe_error = None
+    for image in images:
+        # An error obtaining the next image is a capture error, not an encoder error.
+        try:
+            stream.write(image)
+        except BrokenPipeError as exc:
+            pipe_error = exc
+            break
+    try:
+        stream.close()
+    except BrokenPipeError as exc:
+        pipe_error = pipe_error or exc
+    return pipe_error
+
+
+def _run_ffmpeg(cmd, images=None, *, timeout=None):
+    tail = bytearray()
+    input_stream = subprocess.DEVNULL if images is None else subprocess.PIPE
+    with subprocess.Popen(cmd, stdin=input_stream, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as proc:
+        def drain_stderr():
+            while chunk := proc.stderr.read(4096):
+                tail.extend(chunk)
+                del tail[:-65536]
+
+        reader = Thread(target=drain_stderr, name="flow-ffmpeg-stderr")
+        started = False
+        try:
+            reader.start()
+            started = True
+            pipe_error = None if images is None else _feed_pngs(proc.stdin, images)
+            code = proc.wait(timeout=timeout)
+        except BaseException:
+            if proc.poll() is None:
+                proc.kill()
+            if proc.stdin is not None:
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass  # Keep the original capture/process failure.
+            raise
+        finally:
+            if started:
+                reader.join()
+    return code, bytes(tail), pipe_error
+
+
+def _probe_encoder(ffmpeg, fps, width, height):
+    # Probe an actual H.264 encode at the requested geometry and pixel format.
+    cmd = [ffmpeg, "-hide_banner", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+           f"color=size={width}x{height}:rate={fps}", "-frames:v", "1", "-c:v", "h264_nvenc",
+           "-pix_fmt", "yuv420p", "-f", "null", "-"]
+    code, stderr, _ = _run_ffmpeg(cmd, timeout=20)
+    if code == 0:
+        return "h264_nvenc"
+    if _nvenc_unavailable(stderr):
+        return "libx264"
+    raise subprocess.CalledProcessError(code, cmd, stderr=stderr)
+
+
+def _encode(ffmpeg, images, dest, fps, codec):
+    cmd = [ffmpeg, "-hide_banner", "-nostdin", "-y", "-v", "error", "-xerror",
+           "-f", "image2pipe", "-framerate", str(fps), "-c:v", "png", "-i", "pipe:0",
+           "-c:v", codec, "-pix_fmt", "yuv420p", str(dest)]
+    code, stderr, pipe_error = _run_ffmpeg(cmd, images)
+    if code != 0:
+        if codec == "h264_nvenc" and _nvenc_unavailable(stderr):
+            return False
+        raise subprocess.CalledProcessError(code, cmd, stderr=stderr)
+    if pipe_error is not None:
+        raise pipe_error
+    if not dest.is_file() or dest.stat().st_size == 0:
+        raise OSError("FFmpeg completed without a staged MP4")
+    return True
 
 
 def render_pack(pack: str, out: Path, *, fps=None, aspect_ratio=None, width=None, height=None,
@@ -278,24 +370,42 @@ def render_pack(pack: str, out: Path, *, fps=None, aspect_ratio=None, width=None
     folder = dest.parent if movie else dest
     folder.mkdir(parents=True, exist_ok=True)
     url = (src / "index.html").as_uri() + f"?render=1&fps={fps}&frame={start_frame}"
-    session = browser_transport(url) if transport is None else nullcontext(transport)
+
+    def session():
+        return browser_transport(url) if transport is None else nullcontext(transport)
+
+    def source(cdp):
+        return _captures(cdp, pack, config, width, height, fps, start_frame, count)
+
     codec = "png"
-    with session as cdp, tempfile.TemporaryDirectory(dir=folder, prefix=".fvd_pack_") as stage:
-        images = _captures(cdp, pack, config, width, height, fps, start_frame, count)
+    with tempfile.TemporaryDirectory(dir=folder, prefix=".fvd_pack_") as stage:
         if movie:
+            ffmpeg = fast_assembler.resolve_tool("ffmpeg")
+            candidate = _probe_encoder(ffmpeg, fps, width, height)
             pending = output_path(Path(stage) / "render.mp4")
-            codec = _encode(images, pending, fps, width, height)
+            with session() as cdp:
+                encoded = _encode(ffmpeg, source(cdp), pending, fps, candidate)
+            if not encoded:
+                # Retry once from the first frame of the same interval. Use a fresh
+                # local browser session and never buffer or persist captured frames.
+                candidate = "libx264"
+                pending = output_path(Path(stage) / "fallback.mp4")
+                with session() as cdp:
+                    if not _encode(ffmpeg, source(cdp), pending, fps, candidate):
+                        raise OSError("Software H.264 encoding did not complete")
             os.replace(pending, output_path(dest))
+            codec = candidate
         else:
-            staged = []
-            for index, data in enumerate(images, start_frame):
-                path = output_path(Path(stage) / f"{index:05d}.png")
-                path.write_bytes(data)
-                final = output_path(dest / path.name)
-                if final.parent != dest or final.is_dir():
-                    raise ValueError("Invalid frame output path")
-                staged.append((path, final))
-            for path, final in staged:
-                os.replace(path, output_path(final))
+            with session() as cdp:
+                staged = []
+                for index, data in enumerate(source(cdp), start_frame):
+                    path = output_path(Path(stage) / f"{index:05d}.png")
+                    path.write_bytes(data)
+                    final = output_path(dest / path.name)
+                    if final.parent != dest or final.is_dir():
+                        raise ValueError("Invalid frame output path")
+                    staged.append((path, final))
+                for path, final in staged:
+                    os.replace(path, output_path(final))
     return {"pack": pack, "output": str(dest), "fps": fps, "start_frame": start_frame,
             "frames": count, "width": width, "height": height, "codec": codec}
