@@ -125,17 +125,21 @@ def _encode(rgb: bytes, *, width: int, height: int, fps: int, count: int) -> byt
         dest = Path(scratch) / "preview.mp4"
         try:
             ffmpeg = resolve_tool("ffmpeg")  # trusted host resolver, not scene/caller input
+            # Reference-only scalar conversion and x264, independent of host CPU dispatch.
             result = subprocess.run([
-                ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error", "-xerror",
+                ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error", "-xerror", "-cpuflags", "0",
                 "-nostats", "-stats_period", "60", "-progress", "pipe:1", "-filter_threads", "1",
                 "-protocol_whitelist", "pipe", "-f", "rawvideo", "-pixel_format", "rgb24",
                 "-video_size", f"{width}x{height}", "-framerate", str(fps), "-i", "pipe:0",
                 "-map", "0:v:0", "-an", "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1",
-                "-c:v", "libx264", "-threads:v", "1", "-preset", "veryfast", "-crf", "18",
+                "-vf", "scale=flags=accurate_rnd+bitexact,format=yuv420p",
+                "-c:v", "libx264", "-threads:v", "1", "-flags:v", "+bitexact",
+                "-x264-params", "asm=0:threads=1:lookahead-threads=1:sliced-threads=0",
+                "-preset", "veryfast", "-crf", "18",
                 "-maxrate", "2M", "-bufsize", "1M", "-bf", "0", "-pix_fmt", "yuv420p",
                 "-fps_mode", "passthrough", "-frames:v", str(count),
                 "-video_track_timescale", str(TIME_SCALE), "-movflags", "+faststart",
-                "-fs", str(MAX_MP4_BYTES), "-f", "mp4", dest.name,
+                "-fflags", "+bitexact", "-fs", str(MAX_MP4_BYTES), "-f", "mp4", dest.name,
             ], input=rgb, cwd=scratch, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 timeout=ENCODE_SECONDS, check=True)
             frames = [line.partition(b"=")[2].strip() for line in result.stdout.splitlines()
