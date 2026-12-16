@@ -1,4 +1,4 @@
-/* flow-board-v1 source=c0a8435b47c2f923d890024c5813f5a58c3c2d103f818c9b73dd41cc6a23063c payload=e361597f03757bfbff07b2093b30d29a509a805ea25ed4cb8273b75f847b7caa */
+/* flow-board-v1 source=ae3c3f826ff45041bccf4173d87a237fd898d51d41ac3be635ef3890e8ea8a02 payload=fb0bee4cc0053f2f181a57e8e68cff394b0543346689a0326242346f790aa70e */
 "use strict";
 "use strict";
 (() => {
@@ -106,14 +106,14 @@
     const pin = must(svg, ".pin");
     let limited = false;
     for (const [i, size] of [width, height].entries()) {
-      const axis = i === 0 ? 0 : 1;
+      const axis2 = i === 0 ? 0 : 1;
       const full = roundEven(size * zoom);
-      const delta = roundEven(anchor[axis] * full) - roundEven(target[axis] * size);
+      const delta = roundEven(anchor[axis2] * full) - roundEven(target[axis2] * size);
       const origin = Math.max(0, Math.min(full - size, delta));
       limited ||= origin !== delta;
-      crop.setAttribute(axis ? "y" : "x", String(origin * size / full));
-      crop.setAttribute(axis ? "height" : "width", String(size * size / full));
-      pin.setAttribute(axis ? "cy" : "cx", String(anchor[axis] * size));
+      crop.setAttribute(axis2 ? "y" : "x", String(origin * size / full));
+      crop.setAttribute(axis2 ? "height" : "width", String(size * size / full));
+      pin.setAttribute(axis2 ? "cy" : "cx", String(anchor[axis2] * size));
     }
     const pair = ([x, y]) => x.toFixed(3) + ", " + y.toFixed(3);
     must(card, ".anchor-readout").textContent = "源 " + pair(anchor) + " · 目标 " + pair(target) + " · zoom " + zoom.toFixed(3) + "×" + (limited ? " · 已达过扫上限" : "");
@@ -175,10 +175,10 @@
     const monitor = must(card, ".monitor");
     const sid = card.dataset.shotCard;
     if (!sid) throw new Error("缺少分镜标识");
-    const initial = decodeRect(svg.dataset.box);
+    const initial2 = decodeRect(svg.dataset.box);
     const key = "box:" + sid;
     const draw = (box) => drawWatermark(card, svg, box, ports.isBusy());
-    let committed = ports.read(key, initial);
+    let committed = ports.read(key, initial2);
     let start = null;
     let draft = null;
     draw(committed);
@@ -218,9 +218,9 @@
       }
     };
     must(card, "[data-reset]").onclick = () => {
-      committed = initial;
-      draw(initial);
-      ports.store(key, initial);
+      committed = initial2;
+      draw(initial2);
+      ports.store(key, initial2);
     };
     must(card, "[data-save]").onclick = () => ports.run("watermark", { shot_id: sid, watermark_box_norm: committed }, () => ports.flash(sid + " 水印框已保存"));
   }
@@ -646,9 +646,9 @@
         button.disabled = locked2 || button.dataset.action === "approve" && approved || needsMedia && !card?.dataset.mediaKey || button.hasAttribute("data-save") && !!card?.classList.contains("invalid");
       }
     }
-    async function track(initial) {
+    async function track(initial2) {
       const started = performance.now();
-      let job = initial;
+      let job = initial2;
       jobBar.hidden = false;
       do {
         const pct = job.progress_pct ?? 0;
@@ -1031,6 +1031,283 @@
     refresh();
   }
 
+  // skills/flow-director/studio_web/src/scene-draft/index.ts
+  var endMs = 3e3;
+  var graphW = 320;
+  var graphH = 112;
+  var pad = 10;
+  var initial = () => [
+    { ms: 0, pose: [0, 0, 36], ease: [1, 0, 1, 0] },
+    { ms: 2400, pose: [8, 0, 36], ease: [0.25, 0.1, 0.25, 1] },
+    { ms: endMs, pose: [12, 2, 24], ease: [0, 0, 1, 1] }
+  ];
+  var clamp2 = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
+  var axis = (a, b, u) => {
+    const w = 1 - u;
+    return 3 * w * w * u * a + 3 * w * u * u * b + u * u * u;
+  };
+  function eased(x, [x1, y1, x2, y2]) {
+    if (x === 0 || x === 1) return x;
+    let lo = 0, hi = 1;
+    for (let k = 0; k < 48; k++) {
+      const mid = (lo + hi) / 2;
+      if (axis(x1, x2, mid) < x) lo = mid;
+      else hi = mid;
+    }
+    return axis(y1, y2, (lo + hi) / 2);
+  }
+  function sample(keys, frame, fps) {
+    const tick = frame * 1e3;
+    const right = keys.findIndex((key) => key.ms * fps > tick);
+    if (right < 1) return { pose: keys[right === 0 ? 0 : keys.length - 1].pose, ratio: 0 };
+    const a = keys[right - 1], b = keys[right];
+    const ratio = eased((tick - a.ms * fps) / ((b.ms - a.ms) * fps), a.ease);
+    const mix = (k) => a.pose[k] + (b.pose[k] - a.pose[k]) * ratio;
+    return { pose: [mix(0), mix(1), clamp2(mix(2), 2, 100)], ratio };
+  }
+  function bindSceneDraft(root) {
+    const anchor = root.querySelector(".panel.reel"), activeView = root.defaultView;
+    const boardIconNamespace = root.querySelector(".brand > svg.icon")?.namespaceURI;
+    if (!anchor || !activeView || !boardIconNamespace || root.getElementById("flow-scene-draft")) return;
+    const view = activeView, ns = boardIconNamespace;
+    function el(into, tag, text = "") {
+      const made = root.createElement(tag);
+      if (text) made.textContent = text;
+      into.append(made);
+      return made;
+    }
+    function svg(into, tag, attrs) {
+      const made = root.createElementNS(ns, tag);
+      for (const [key, value] of Object.entries(attrs)) made.setAttribute(key, value);
+      into.append(made);
+      return made;
+    }
+    const panel = root.createElement("details");
+    panel.id = "flow-scene-draft";
+    panel.className = "panel";
+    anchor.after(panel);
+    el(panel, "summary", "运镜草稿 · 仅预览/不保存");
+    el(panel, "p", "仅用内置几何示例。调整不会保存、导出或改变分镜。");
+    const control = el(panel, "fieldset");
+    el(control, "legend", "镜头与关键帧");
+    const menu = (text, name, options) => {
+      const select = el(el(control, "label", text), "select");
+      select.dataset.control = name;
+      for (const [value, label] of options) el(select, "option", label).value = value;
+      return select;
+    };
+    const rate = menu("帧率", "rate", [["60", "60 fps"], ["50", "50 fps"]]);
+    const lens = menu("镜头", "lens", [["35", "35 mm"], ["50", "50 mm"]]);
+    const which = menu("编辑关键帧", "key", [["0", "起点"], ["1", "中间"], ["2", "终点"]]);
+    const numberControl = (text, name, min, max, step = 1) => {
+      const input = el(el(el(control, "p"), "label", text), "input");
+      input.dataset.control = name;
+      Object.assign(input, { type: "number", min: String(min), max: String(max), step: String(step) });
+      return input;
+    };
+    const time = numberControl("关键帧毫秒", "time", 0, endMs);
+    const poseInputs = [
+      numberControl("X 位置", "x", -32, 32),
+      numberControl("Y 位置", "y", -32, 32),
+      numberControl("Z 位置", "z", 2, 100)
+    ];
+    const handles = [
+      numberControl("x1", "x1", 0, 1, 0.01),
+      numberControl("y1", "y1", -2, 2, 0.01),
+      numberControl("x2", "x2", 0, 1, 0.01),
+      numberControl("y2", "y2", -2, 2, 0.01)
+    ];
+    const frameNumber = numberControl("预览帧序号", "frame", 0, 179);
+    const seek = el(el(control, "label", "逐帧拖动"), "input");
+    Object.assign(seek, { type: "range", min: "0", step: "1" });
+    seek.dataset.control = "seek";
+    const play = el(control, "button", "播放"), reset = el(control, "button", "重置草稿");
+    play.type = reset.type = "button";
+    play.dataset.control = "play";
+    reset.dataset.control = "reset";
+    const readout = el(el(panel, "p"), "output");
+    readout.dataset.role = "frame-readout";
+    const graph = svg(panel, "svg", {
+      viewBox: "0 0 320 112",
+      width: "100%",
+      height: "112",
+      preserveAspectRatio: "none",
+      role: "img",
+      "aria-label": "Cubic Bézier 曲线和两个可拖动手柄"
+    });
+    graph.dataset.role = "curve";
+    graph.style.touchAction = "none";
+    const trace = svg(graph, "path", { fill: "none", stroke: "var(--text)", "stroke-width": "2" });
+    const grab = [svg(graph, "circle", { r: "8", fill: "var(--text)" }), svg(graph, "circle", { r: "8", fill: "var(--text)" })];
+    grab[0].dataset.handle = "0";
+    grab[1].dataset.handle = "1";
+    graph.append(grab[0]);
+    const projection = svg(panel, "svg", {
+      viewBox: "0 0 320 180",
+      width: "100%",
+      height: "180",
+      role: "img",
+      "aria-label": "2.5D 视差示意，不是渲染成片"
+    });
+    projection.dataset.role = "planes";
+    const proxy = [
+      { xyz: [-12, 2, -24], order: 0, w: 12, h: 8 },
+      { xyz: [2, 0, 25], order: 1, w: 3, h: 2 },
+      { xyz: [5, -2, 25], order: 2, w: 3, h: 2 }
+    ];
+    let keys = initial(), selected = 0, ordinal = 0, fps = 60, focal = 35;
+    let animation = null;
+    let drag = null;
+    const allowed = () => Math.ceil(endMs * fps / 1e3) - 1;
+    const xPixel = (v) => pad + v * (graphW - 2 * pad);
+    const yPixel = (v) => pad + (2 - v) * (graphH - 2 * pad) / 4;
+    function draw() {
+      const at = keys[selected];
+      const out = sample(keys, ordinal, fps), [x, y, z] = out.pose;
+      const [x1, y1, x2, y2] = at.ease;
+      time.value = String(at.ms);
+      time.disabled = selected !== 1;
+      poseInputs.forEach((input, k) => input.value = String(at.pose[k]));
+      handles.forEach((input, k) => {
+        input.value = String(at.ease[k]);
+        input.disabled = selected === keys.length - 1;
+      });
+      frameNumber.max = seek.max = String(allowed());
+      frameNumber.value = seek.value = String(ordinal);
+      readout.value = "第 " + ordinal + " 帧 · " + (ordinal * 1e3 / fps).toFixed(2) + " ms · X " + x.toFixed(3);
+      readout.dataset.frame = String(ordinal);
+      readout.dataset.x = x.toFixed(7);
+      readout.dataset.eased = out.ratio.toFixed(9);
+      trace.setAttribute("d", "M" + xPixel(0) + " " + yPixel(0) + " C" + xPixel(x1) + " " + yPixel(y1) + " " + xPixel(x2) + " " + yPixel(y2) + " " + xPixel(1) + " " + yPixel(1));
+      grab.forEach((point, k) => {
+        point.setAttribute("cx", String(xPixel(at.ease[k * 2])));
+        point.setAttribute("cy", String(yPixel(at.ease[k * 2 + 1])));
+        point.style.display = selected === keys.length - 1 ? "none" : "";
+      });
+      projection.replaceChildren();
+      const visible = proxy.map((p) => ({ ...p, depth: z - p.xyz[2] })).filter((p) => p.depth > 1).sort((a, b) => b.depth - a.depth || a.order - b.order);
+      projection.dataset.clipped = String(proxy.length - visible.length);
+      for (const plane of visible) {
+        const scale = 320 * focal / 36 / plane.depth;
+        const w = plane.w * scale, h = plane.h * scale;
+        svg(projection, "rect", {
+          x: String(160 + (plane.xyz[0] - x) * scale - w / 2),
+          y: String(90 - (plane.xyz[1] - y) * scale - h / 2),
+          width: String(w),
+          height: String(h),
+          fill: "var(--panel)",
+          stroke: "var(--text)",
+          "stroke-width": "2",
+          "data-plane": String(plane.order)
+        });
+      }
+    }
+    function pause() {
+      if (animation !== null) view.cancelAnimationFrame(animation);
+      animation = null;
+      play.textContent = "播放";
+    }
+    const edit = (input, integer, apply, event = "change") => {
+      input.addEventListener(event, (e) => {
+        if (!e.isTrusted || input.disabled) return;
+        pause();
+        const value = input.valueAsNumber;
+        if (Number.isFinite(value) && (!integer || Number.isInteger(value)) && value >= Number(input.min) && value <= Number(input.max)) apply(value);
+        draw();
+      });
+    };
+    edit(time, true, (ms) => {
+      if (selected === 1 && ms > keys[0].ms && ms < keys[2].ms) keys[1].ms = ms;
+    });
+    poseInputs.forEach((input, k) => edit(input, true, (n) => keys[selected].pose[k] = n));
+    handles.forEach((input, k) => edit(input, false, (n) => keys[selected].ease[k] = n));
+    edit(frameNumber, true, (n) => ordinal = n);
+    edit(seek, true, (n) => ordinal = n, "input");
+    which.addEventListener("change", (e) => {
+      if (e.isTrusted && /^[012]$/.test(which.value)) {
+        pause();
+        selected = Number(which.value);
+        draw();
+      }
+    });
+    lens.addEventListener("change", (e) => {
+      if (e.isTrusted && (lens.value === "35" || lens.value === "50")) {
+        focal = lens.value === "35" ? 35 : 50;
+        draw();
+      }
+    });
+    rate.addEventListener("change", (e) => {
+      if (!e.isTrusted || rate.value !== "50" && rate.value !== "60") return;
+      pause();
+      const next = rate.value === "50" ? 50 : 60;
+      ordinal = Math.round(ordinal * next / fps);
+      fps = next;
+      ordinal = Math.min(ordinal, allowed());
+      draw();
+    });
+    reset.addEventListener("click", (e) => {
+      if (!e.isTrusted) return;
+      pause();
+      drag = null;
+      keys = initial();
+      selected = ordinal = 0;
+      fps = 60;
+      focal = 35;
+      rate.value = "60";
+      lens.value = "35";
+      which.value = "0";
+      draw();
+    });
+    play.addEventListener("click", (e) => {
+      if (!e.isTrusted || !panel.open) return;
+      if (animation !== null) {
+        pause();
+        return;
+      }
+      if (ordinal === allowed()) ordinal = 0;
+      const from = ordinal, start = view.performance.now();
+      play.textContent = "暂停";
+      const step = (now) => {
+        if (!panel.open || !panel.isConnected) {
+          pause();
+          return;
+        }
+        ordinal = Math.min(allowed(), from + Math.max(0, Math.floor((now - start) * fps / 1e3)));
+        draw();
+        if (ordinal >= allowed()) pause();
+        else animation = view.requestAnimationFrame(step);
+      };
+      animation = view.requestAnimationFrame(step);
+    });
+    panel.addEventListener("toggle", () => {
+      if (!panel.open) {
+        drag = null;
+        pause();
+      }
+    });
+    grab.forEach((handle, k) => handle.addEventListener("pointerdown", (e) => {
+      if (!e.isTrusted || e.button !== 0 || selected === keys.length - 1) return;
+      pause();
+      graph.setPointerCapture(e.pointerId);
+      drag = { pointer: e.pointerId, handle: k };
+    }));
+    graph.addEventListener("pointermove", (e) => {
+      if (!e.isTrusted || drag?.pointer !== e.pointerId || selected === keys.length - 1) return;
+      const rect = graph.getBoundingClientRect(), k = drag.handle * 2;
+      if (!rect.width || !rect.height) return;
+      const px = ((e.clientX - rect.left) / rect.width * graphW - pad) / (graphW - 2 * pad);
+      const py = 2 - ((e.clientY - rect.top) / rect.height * graphH - pad) * 4 / (graphH - 2 * pad);
+      if (!Number.isFinite(px) || !Number.isFinite(py)) return;
+      keys[selected].ease[k] = Math.round(clamp2(px, 0, 1) * 100) / 100;
+      keys[selected].ease[k + 1] = Math.round(clamp2(py, -2, 2) * 100) / 100;
+      draw();
+    });
+    graph.addEventListener("lostpointercapture", () => {
+      drag = null;
+    });
+    draw();
+  }
+
   // skills/flow-director/studio_web/src/timeline/index.ts
   function boardPreferences(root, projectId) {
     const prefix = "flow-director:" + projectId + ":";
@@ -1128,6 +1405,7 @@
     const client = createStudioClient(root, boot.studio);
     const show = (target, title) => showMediaModal(modal, target, title);
     bindTimeline(root, cards, prefs);
+    bindSceneDraft(root);
     const copy = bindCopy(root, flash);
     bindModalControls(root, modal, show);
     let refreshId = 0;
