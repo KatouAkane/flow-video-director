@@ -198,26 +198,31 @@ class FlowG4BoardVisual(unittest.TestCase):
 
     def drag_arc(self, cdp):
         self.viewport(cdp, *VIEWPORTS[0])
-        path = 'article[data-shot-card="S02"] '
-        handle = json.dumps(path + '.overlay')
-        points = js(cdp, f"""(() => {{
-          const svg = document.querySelector({handle});
-          svg.scrollIntoView({{block:'center',inline:'nearest',behavior:'instant'}});
-          const map = (x,y) => {{
-            const p = new DOMPoint(x,y).matrixTransform(svg.getScreenCTM());
-            return {{x:p.x,y:p.y}};
-          }};
-          const pin=svg.querySelector('.pin');
-          return [map(Number(pin.getAttribute('cx')),Number(pin.getAttribute('cy'))),map(512,252)];
-        }})()""")
-        start, end = points
+        start = js(cdp, r"""(() => {
+          const svg=document.querySelector('#shot-2 .overlay'), pin=svg.querySelector('.pin');
+          svg.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
+          const p=new DOMPoint(Number(pin.getAttribute('cx')),Number(pin.getAttribute('cy')))
+            .matrixTransform(svg.getScreenCTM());
+          return {x:p.x,y:p.y};
+        })()""")
+        def endpoint():
+            # Reading layout after the prior event accounts for wrap/scroll in the live flex HUD.
+            return js(cdp, r"""(() => {
+              const svg=document.querySelector('#shot-2 .overlay');
+              const p=new DOMPoint(512,252).matrixTransform(svg.getScreenCTM());
+              return {x:p.x,y:p.y};
+            })()""")
         cdp.call("Input.dispatchMouseEvent", {"type":"mousePressed", "button":"left",
                  "buttons":1, "clickCount":1, **start})
-        cdp.call("Input.dispatchMouseEvent", {"type":"mouseMoved", "button":"left", "buttons":1, **end})
+        for _ in range(3):
+            cdp.call("Input.dispatchMouseEvent", {"type":"mouseMoved", "button":"left",
+                     "buttons":1, **endpoint()})
         cdp.call("Input.dispatchMouseEvent", {"type":"mouseReleased", "button":"left",
-                 "buttons":0, "clickCount":1, **end})
-        pin = js(cdp, f"Number(document.querySelector({json.dumps(path + '.pin')}).getAttribute('cx'))")
-        self.assertAlmostEqual(pin, 512, delta=.01)
+                 "buttons":0, "clickCount":1, **endpoint()})
+        pin = js(cdp, r"""['cx','cy'].map(axis=>Number(
+          document.querySelector('#shot-2 .pin').getAttribute(axis)))""")
+        self.assertAlmostEqual(pin[0], 512, delta=.01)
+        self.assertAlmostEqual(pin[1], 252, delta=.01)
 
     def check_onion_and_patch(self, cdp):
         path = 'article[data-shot-card="S02"] '
@@ -233,17 +238,21 @@ class FlowG4BoardVisual(unittest.TestCase):
         self.assertTrue(result)
         js(cdp, "document.querySelector('#shot-2 [data-onion]').click()")
         self.assertTrue(js(cdp, "document.querySelector('#shot-2 .onion-skin').hidden"))
-        js(cdp, "document.querySelector('#shot-2 [data-hud=patch]').focus()")
-        self.key(cdp, "Enter", 13)
-        self.assertEqual(js(cdp, "document.querySelector('#shot-2 .monitor').dataset.mode"), "patch")
+        cdp.call("Page.bringToFront")
+        patch_button = "document.querySelector('#shot-2 [data-hud=patch]')"
+        js(cdp, f"{patch_button}.focus()")
+        self.assertTrue(js(cdp, f"document.activeElement==={patch_button}"))
+        self.key(cdp, " ", 32, physical="Space")
+        wait_for(cdp, "document.querySelector('#shot-2 .monitor').dataset.mode==='patch'", "Space enters patch mode")
+        self.assertEqual(js(cdp, f"{patch_button}.getAttribute('aria-pressed')"), "true")
         self.assertTrue(js(cdp, "document.querySelector('#shot-2 .ring-count').textContent.endsWith('px²')"))
         self.measurements(cdp, "patch", ("#shot-2 .legend", "#shot-2 .ring-count", "#shot-2 .coordinates"))
 
     @staticmethod
-    def key(cdp, key, code):
-        for phase in ("keyDown", "keyUp"):
-            cdp.call("Input.dispatchKeyEvent", {"type":phase, "key":key, "code":key,
-                     "windowsVirtualKeyCode":code})
+    def key(cdp, key, code, *, physical=None):
+        for phase in ("rawKeyDown", "keyUp"):
+            cdp.call("Input.dispatchKeyEvent", {"type":phase, "key":key, "code":physical or key,
+                     "windowsVirtualKeyCode":code, "nativeVirtualKeyCode":code})
 
     @staticmethod
     def dialog(cdp, accept):
@@ -281,10 +290,10 @@ class FlowG4BoardVisual(unittest.TestCase):
 
     def test_actual_offline_export_geometry_and_both_themes(self):
         for index,(target,crop) in enumerate(((.500390625,96.8888888888889),(.501171875,95.1111111111111))):
-            with self.subTest(parity=index), pack_renderer.browser_transport(self.export(target)) as cdp:
+            with pack_renderer.browser_transport(self.export(target)) as cdp:
                 wait_for(cdp, "typeof window.__setTheme==='function'", "compiled offline board")
                 x = js(cdp, "Number(document.querySelector('#shot-1 .crop').getAttribute('x'))")
-                self.assertAlmostEqual(x, crop, places=8)
+                self.assertAlmostEqual(x, crop, places=8, msg=f"half-even case {index}")
                 if index == 0:
                     self.measurements(cdp, "offline", NORMAL_TEXT)
                     self.drag_arc(cdp)
@@ -318,6 +327,7 @@ class FlowG4BoardVisual(unittest.TestCase):
         address = "http://127.0.0.1:" + str(server.server_port) + "/"
         with pack_renderer.browser_transport(address) as cdp:
             self.approval(cdp, source, server)
+            wait_for(cdp, "document.querySelector('#shot-2').dataset.mediaKey", "media layout ready")
             self.drag_arc(cdp)
             save = "document.querySelector('#shot-2 [data-arc-save]')"
             js(cdp, f"{save}.click()")
