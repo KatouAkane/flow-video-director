@@ -288,7 +288,10 @@ class ManualRuntime:
         # Studio validated the loaded object; different on-disk plan data needs a new mount/review.
         if project != loaded:
             raise F1RequestError("f1_snapshot_stale", 409)
-        manifest = self.source.read_manifest()
+        try:
+            manifest = self.source.read_manifest()
+        except Exception:
+            raise F1RequestError("f1_source_unavailable", 503) from None
         if (type(manifest) is not LocalManifest or manifest.project_id != project["project_id"]
                 or type(manifest.rows) is not tuple or len(manifest.rows) > 128):
             raise F1RequestError("f1_bad_manifest", 409)
@@ -343,7 +346,10 @@ class ManualRuntime:
         as_of = datetime.now(timezone.utc).date()
         assets = tuple(evidence.values())
         workloads = bind_workloads(scope, inputs, assets)
-        pricing = self.source.read_pricing(scope, workloads, as_of) if self.source.read_pricing is not None else None
+        try:
+            pricing = self.source.read_pricing(scope, workloads, as_of) if self.source.read_pricing is not None else None
+        except Exception:
+            raise F1RequestError("f1_pricing_unavailable", 503) from None
         if pricing is None:
             pricing = LocalPricing((), Budget("f1_unpriced", as_of, as_of, None, None, None))
         if type(pricing) is not LocalPricing:
