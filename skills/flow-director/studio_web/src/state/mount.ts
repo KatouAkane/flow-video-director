@@ -2,6 +2,7 @@ import { bindCopy, bindInspector } from "../inspector/index.js";
 import { createStudioClient } from "../job-drawer/client.js";
 import { createJobDrawer } from "../job-drawer/index.js";
 import { bindLocalExports } from "../local-exports/index.js";
+import { bindSceneDraft } from "../scene-draft/index.js";
 import { showMediaModal } from "../monitor-hud/qa-view.js";
 import { bindModalControls, bindTimeline, boardPreferences, toastFor } from "../timeline/index.js";
 import { readBoardBootstrap } from "../types/bootstrap.js";
@@ -28,6 +29,7 @@ export function mountBoard(root: Document = document): void {
   const show = (target: "img" | "video" | "pre", title: string) => showMediaModal(modal, target, title);
 
   bindTimeline(root, cards, prefs);
+  bindSceneDraft(root);
   const copy = bindCopy(root, flash);
   bindModalControls(root, modal, show);
   let refreshId = 0;
