@@ -67,7 +67,7 @@ export interface ShotStatus {
 export interface StudioState {
   shots: ShotStatus[];
   quote: QuoteSummary;
-  active_job: StudioJob;
+  active_job: StudioJob | Pack04Job;
 }
 
 export interface SaveReceipt {
@@ -91,6 +91,15 @@ export type RunningJob = JobBase & { status: "running"; result?: null; error?: n
 export type ActiveJob = RunningJob
   | (JobBase & { status: "succeeded"; result: JobResult; error: null })
   | (JobBase & { status: "failed"; result: null; error: string });
+// Response-only Pack_04 jobs. Never include this action in JOB_ACTIONS.
+export const PACK04_NAMES = ["preview.mp4", "lyrics.srt", "preview.json"] as const;
+export type Pack04Name = (typeof PACK04_NAMES)[number];
+export type Pack04Receipt = { status: "published"; pack_id: "pack_04_anime_book_pv";
+  durability_confirmed: boolean; artifacts: Record<Pack04Name, string> };
+export type Pack04Job = { job_id: string; action: "pack04"; progress_pct?: number } & (
+  { status: "running"; result?: null; error?: null }
+  | { status: "succeeded"; result: Pack04Receipt; error: null }
+  | { status: "failed"; result: null; error: string });
 export type StudioJob = ActiveJob | {
   status: "idle"; job_id: null; action: null; stage: "idle"; progress_pct: 0; result: null; error: null;
 };
