@@ -1,0 +1,11 @@
+:root {
+ color-scheme:dark; --bg:#09090B; --panel:#111215; --slot:#060709; --glass:rgba(20,22,27,.86);
+ --line:rgba(255,255,255,.08); --edge:inset 0 1px 0 rgba(255,255,255,.06);
+ --text:#F4F4F5; --sub:#A1A1AA; --muted:#8E8E98; --amber:#F59E0B; --cyan:#38BDF8; --good:#10B981;
+ --ink:#111215; --violet:#A78BFA; --red:#ff776f; --mono:Consolas,"Cascadia Mono",monospace; --ease:140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+:root[data-theme="light"] {
+ color-scheme:light; --bg:#F5F4EF; --panel:#FFFFFF; --slot:#ECEAE3; --glass:rgba(255,255,255,.9);
+ --line:#D6D3C9; --edge:inset 0 1px 0 white; --text:#141413; --sub:#44403C; --muted:#615d55;
+ --amber:#B45309; --cyan:#0369A1; --good:#047857; --violet:#6D28D9; --ink:white; --red:#b42318;
+}
