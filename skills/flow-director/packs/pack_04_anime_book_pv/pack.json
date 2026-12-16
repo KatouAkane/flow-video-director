@@ -1,0 +1,26 @@
+{
+  "schema": "Flow/LocalPreviewPack/1",
+  "pack_id": "pack_04_anime_book_pv",
+  "mode": "music_mv_pv",
+  "name": "Ink and Pages",
+  "license": "MIT",
+  "backend": "local_cpu_f2",
+  "duration_ms": 3000,
+  "profiles": {
+    "landscape_60": {
+      "width": 64,
+      "height": 36,
+      "fps": 60,
+      "lens_mm": 35
+    },
+    "portrait_50": {
+      "width": 36,
+      "height": 64,
+      "fps": 50,
+      "lens_mm": 50
+    }
+  },
+  "subtitle_sidecar": "srt_utf8",
+  "mux_audio": false,
+  "external_network_dependencies": false
+}
