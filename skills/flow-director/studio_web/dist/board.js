@@ -1,4 +1,4 @@
-/* flow-board-v1 source=21fdd5dcf8f15eb5a8e77a45bba920859d99735c3df1fecc7335486fadb67bad payload=85c4bdb35fc7c27308e0f2fed89b6cfc50a818cc99b4318f31d8c9aec01aae60 */
+/* flow-board-v1 source=c0a8435b47c2f923d890024c5813f5a58c3c2d103f818c9b73dd41cc6a23063c payload=e361597f03757bfbff07b2093b30d29a509a805ea25ed4cb8273b75f847b7caa */
 "use strict";
 "use strict";
 (() => {
@@ -29,6 +29,7 @@
     "making-of"
   ];
   var JOB_ACTIONS = [...POST_JOB_ACTIONS, "qa", "preview", "assemble", "export-draft"];
+  var PACK04_NAMES = ["preview.mp4", "lyrics.srt", "preview.json"];
   function isShotJobAction(value) {
     return value === "rig-preview" || value === "clean-patch" || value === "close-loop" || value === "extract-tail" || value === "render-pack";
   }
@@ -136,9 +137,9 @@
 
   // skills/flow-director/studio_web/src/monitor-hud/interaction.ts
   var clamp = (value) => +Math.min(1, Math.max(0, value)).toFixed(6);
-  function decodeTuple(raw, count) {
+  function decodeTuple(raw, count2) {
     const value = JSON.parse(raw ?? "null");
-    if (!Array.isArray(value) || value.length !== count) throw new Error("无效的监视器坐标");
+    if (!Array.isArray(value) || value.length !== count2) throw new Error("无效的监视器坐标");
     return value;
   }
   function coordinate(value) {
@@ -329,12 +330,12 @@
     const collapse = f.collapse_frame_indices?.length || 0;
     const seamValue = f.seam_mse;
     const seam = typeof seamValue === "number" && Number.isFinite(seamValue) ? seamValue.toFixed(2) + " · " + (f.loop_seamless ? "可循环" : "接缝超限") : "未测";
-    const count = d.length + 1;
+    const count2 = d.length + 1;
     const max = d.reduce((higher, next) => Math.max(higher, next), 0);
     must(panel, "polyline").setAttribute("points", "0,50 " + d.map((v, i) => 500 * (i + 1) / Math.max(1, d.length) + "," + (50 - 48 * v / Math.max(1, max))).join(" "));
     const range = must(panel, "rect");
-    range.setAttribute("x", String(500 * f.best_start_frame / count));
-    range.setAttribute("width", String(500 * (f.best_end_frame + 1 - f.best_start_frame) / count));
+    range.setAttribute("x", String(500 * f.best_start_frame / count2));
+    range.setAttribute("width", String(500 * (f.best_end_frame + 1 - f.best_start_frame) / count2));
     const contamination = a.tonal_contamination_score;
     const score = typeof contamination === "number" && Number.isFinite(contamination) ? Math.round(100 * (1 - contamination)) : null;
     const readings = must(panel, ".readings");
@@ -501,11 +502,11 @@
     });
     progress();
     function updateStatus(statuses) {
-      let count = 0;
+      let count2 = 0;
       for (const card of cards) {
         const status = statuses.find((shot) => shot.shot_id === card.dataset.shotCard);
         if (!status) continue;
-        if (status.inbox) count++;
+        if (status.inbox) count2++;
         const wire = find(card, "[data-wireframe]");
         if (wire) wire.disabled = !status.wireframe;
         card.dataset.relay = String(status.relay_tail);
@@ -538,7 +539,7 @@
           must(card, "[data-sheet]").hidden = true;
         }
       }
-      inboxCount = count;
+      inboxCount = count2;
       progress();
     }
     return { updateStatus };
@@ -549,10 +550,11 @@
     const view = root.defaultView;
     const token = root.querySelector('meta[name="flow-token"]')?.content ?? "";
     const enabled = Boolean(allowStudio && token && /^https?:$/.test(view?.location.protocol ?? ""));
-    async function request(route, data) {
+    async function request(route, data, strictLocal = false) {
       if (!enabled || !view) throw new Error("离线导演板不连接 Studio");
       const headers = { "X-Flow-Token": token };
       const options = { headers };
+      if (strictLocal) Object.assign(options, { mode: "same-origin", redirect: "error", cache: "no-store" });
       if (data) {
         options.method = "POST";
         headers["Content-Type"] = "application/json";
@@ -562,12 +564,26 @@
       if (!res.ok) {
         const value = await res.json();
         const message = value && typeof value === "object" && "error" in value ? value.error : null;
-        throw new Error(typeof message === "string" && message ? message : "请求失败");
+        const reason = typeof message === "string" && message ? message : "请求失败";
+        throw new Error(strictLocal && !/^[a-z][a-z0-9_]{1,64}$/.test(reason) ? "local_request_failed" : reason);
       }
       return res;
     }
     async function json(route, data) {
       return await (await request(route, data)).json();
+    }
+    async function localJson(route, data) {
+      return await (await request(route, data, true)).json();
+    }
+    async function localZip(intent, revision) {
+      const res = await request("f1/manual", { op: "export", intent, revision }, true);
+      const length = res.headers.get("Content-Length") ?? "";
+      const n = Number(length);
+      if (res.headers.get("Content-Type") !== "application/zip" || !/^\d{1,8}$/.test(length) || n < 22 || n > 16 * 1024 * 1024) throw new Error("invalid_local_zip");
+      const blob = await res.blob();
+      const prefix = new Uint8Array(await blob.slice(0, 4).arrayBuffer());
+      if (blob.size !== n || [80, 75, 3, 4].some((v, i) => prefix[i] !== v)) throw new Error("invalid_local_zip");
+      return blob;
     }
     const loadMedia = async (target, kind, sid, variant) => {
       let route = kind + (sid ? "?shot_id=" + encodeURIComponent(sid) : "");
@@ -589,6 +605,26 @@
       cloudStatus: () => json("colab"),
       cloudAction: (data) => json("colab", data),
       exportCloudBundle: () => json("colab", { action: "export-bundle" }),
+      localExports: {
+        f1Preview: (shotIds) => localJson("f1/manual", { op: "preview", purpose: "manual_ingredients", shot_ids: shotIds }),
+        f1Confirm: (intent, revision, challenge) => localJson(
+          "f1/manual",
+          { op: "confirm", intent, revision, ...challenge === void 0 ? {} : { challenge } }
+        ),
+        f1Download: localZip,
+        pvReview: (planId) => localJson("pv", { op: "review", plan_id: planId }),
+        pvMaterialize: (planId, reviewId, snapshot) => localJson("pv", {
+          op: "materialize",
+          plan_id: planId,
+          review_id: reviewId,
+          snapshot_sha256: snapshot,
+          confirmation: "materialize-local-pv"
+        }),
+        pvJob: (jobId) => {
+          if (!/^[a-f0-9]{24}$/.test(jobId)) throw new Error("invalid_pv_job");
+          return localJson("job?job_id=" + encodeURIComponent(jobId));
+        }
+      },
       loadMedia
     };
   }
@@ -748,6 +784,253 @@
     return { run, isBusy: () => busy, lockWrites, resume, bindDock, bindCloud };
   }
 
+  // skills/flow-director/studio_web/src/local-exports/index.ts
+  var id = (v) => typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/.test(v);
+  var sha = (v) => typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
+  var lowerHex = (v, n) => typeof v === "string" && v.length === n && /^[a-f0-9]+$/.test(v);
+  var record = (v) => v !== null && typeof v === "object" && !Array.isArray(v) ? v : null;
+  var count = (v, max) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0 && v <= max;
+  var bad = () => {
+    throw new Error("invalid_local_response");
+  };
+  function reviewQuote(value, selected) {
+    const o = record(value);
+    if (!o || !id(o.intent) || !sha(o.revision) || typeof o.requires_second_confirmation !== "boolean" || typeof o.available_for_local_confirmation !== "boolean" || !Array.isArray(o.rows) || o.rows.length !== selected.length || !Array.isArray(o.blockers) || o.flow_credits !== null && !count(o.flow_credits, 64e9) || o.cny_fen !== 0 || o.usd_cents !== null) return bad();
+    const remaining = new Set(selected);
+    for (const row of o.rows) {
+      const r = record(row);
+      if (!r || !id(r.shot_id) || !remaining.delete(r.shot_id) || r.mode !== "veo_ingredients" || r.provider_tier !== "tier3_commercial_hero" || r.currency !== "flow_credits") return bad();
+    }
+    return {
+      intent: o.intent,
+      revision: o.revision,
+      credits: o.flow_credits,
+      high: o.requires_second_confirmation,
+      ready: o.available_for_local_confirmation && o.flow_credits !== null && o.blockers.length === 0
+    };
+  }
+  function readReview(value) {
+    const o = record(value);
+    if (!o || o.status !== "review_only" || o.pack_id !== "pack_04_anime_book_pv" || o.asset_bytes_verified !== false || !lowerHex(o.review_id, 32) || !sha(o.snapshot_sha256) || !count(o.input_count, 32) || o.expires_in_seconds !== 180 || !Array.isArray(o.artifacts) || o.artifacts.length !== PACK04_NAMES.length || PACK04_NAMES.some((name) => !o.artifacts.includes(name))) return bad();
+    const label = o.profile === "landscape_60" ? "横屏 60 fps" : o.profile === "portrait_50" ? "竖屏 50 fps" : bad();
+    return {
+      correlation: o.review_id,
+      snapshot: o.snapshot_sha256,
+      deadline: performance.now() + 18e4,
+      label,
+      inputs: o.input_count
+    };
+  }
+  function bindLocalExports(root, client, shotIds, legacyBusy, lockLegacy) {
+    const panel = root.querySelector("#flow-local-exports");
+    const view = root.defaultView;
+    if (!panel || !view || !client.enabled) return;
+    const pvPlan = panel.dataset.pvPlan;
+    const f1Enabled = panel.dataset.f1 === "1";
+    const pvEnabled = typeof pvPlan === "string" && /^[a-z][a-z0-9_-]{0,31}$/.test(pvPlan);
+    if (!f1Enabled && !pvEnabled) return;
+    const api = client.localExports;
+    let busy = false;
+    let active = true;
+    let refreshF1 = () => {
+    };
+    let refreshPv = () => {
+    };
+    view.addEventListener("pagehide", () => {
+      active = false;
+    }, { once: true });
+    const refresh = () => {
+      refreshF1();
+      refreshPv();
+    };
+    function element(parent, tag, label = "") {
+      const e = root.createElement(tag);
+      e.textContent = label;
+      parent.append(e);
+      return e;
+    }
+    function status(parent, lane) {
+      const out = element(parent, "output");
+      out.dataset.localView = lane;
+      out.setAttribute("role", "status");
+      return out;
+    }
+    const set = (out, state, text) => {
+      out.dataset.localState = state;
+      out.textContent = text;
+    };
+    function button(parent, action, label, run2) {
+      const b = element(parent, "button", label);
+      b.type = "button";
+      b.dataset.localAction = action;
+      b.addEventListener("click", (event) => {
+        if (event.isTrusted && !b.disabled) run2();
+      });
+      return b;
+    }
+    async function run(out, fail, task) {
+      if (!active || busy || legacyBusy()) return;
+      busy = true;
+      refresh();
+      try {
+        await task();
+      } catch {
+        fail();
+        set(out, "error", "本地操作未完成。请重新查看当前状态，不会自动重试。");
+      } finally {
+        busy = false;
+        refresh();
+      }
+    }
+    if (f1Enabled) {
+      const group = element(panel, "fieldset");
+      element(group, "legend", "Flow Ingredients · 本地草案");
+      const label = element(group, "label", "选择镜头");
+      const select = element(label, "select");
+      select.dataset.f1Selection = "1";
+      select.multiple = true;
+      select.size = 3;
+      const choices = new Set(shotIds.filter(id));
+      for (const shot of choices) {
+        const option = element(select, "option", shot);
+        option.value = shot;
+      }
+      const out = status(group, "f1");
+      set(out, "idle", "Veo 3.1 Lite Ingredients · 720p · 8 秒。仅生成离线 ZIP，不上传或扣费。");
+      let q = null;
+      let challenge;
+      let phase = "idle";
+      const clear = () => {
+        q = null;
+        challenge = void 0;
+        phase = "idle";
+      };
+      select.addEventListener("change", () => {
+        clear();
+        set(out, "idle", "镜头已更改，请先预览报价。");
+        refresh();
+      });
+      const preview = button(group, "f1-preview", "预览报价", () => void run(out, clear, async () => {
+        const selected = Array.from(select.selectedOptions, (o) => o.value);
+        clear();
+        if (selected.length < 1 || selected.length > 16 || selected.some((v) => !choices.has(v))) return bad();
+        const next = reviewQuote(await api.f1Preview(selected), selected);
+        q = next;
+        if (!next.ready) {
+          set(out, "blocked", "当前报价或预算未核准，不能确认或导出。");
+          return;
+        }
+        phase = "quoted";
+        set(out, "quoted", "预计上限 " + next.credits + " Flow 积分（尚未扣费）。请确认此本地打包报价。");
+      }));
+      const confirm = (second) => void run(out, clear, async () => {
+        const current = q;
+        if (!current || !current.ready || (second ? phase !== "high" || !challenge : phase !== "quoted")) return bad();
+        const result = record(await api.f1Confirm(current.intent, current.revision, second ? challenge : void 0));
+        if (!result || result.intent !== current.intent || result.revision !== current.revision) return bad();
+        if (!second && current.high) {
+          if (result.status !== "high_confirmation_required" || !id(result.challenge)) return bad();
+          challenge = result.challenge;
+          phase = "high";
+          set(out, "high", "已超过当前单次阈值，请单独再次确认。");
+          return;
+        }
+        if (result.status !== "approved_for_local_pack") return bad();
+        challenge = void 0;
+        phase = "approved";
+        set(out, "approved", "只批准了本地打包。可点击下方按钮导出一次。");
+      });
+      const primary = button(group, "f1-confirm", "确认报价", () => confirm(false));
+      const high = button(group, "f1-high", "再次确认高额报价", () => confirm(true));
+      const download = button(group, "f1-zip", "下载本地 Ingredients ZIP", () => void run(out, clear, async () => {
+        const current = q;
+        if (!current || phase !== "approved") return bad();
+        clear();
+        const blob = await api.f1Download(current.intent, current.revision);
+        if (!active) return;
+        const src = URL.createObjectURL(blob);
+        const a = root.createElement("a");
+        a.download = "flow_ingredients.zip";
+        a.href = src;
+        a.hidden = true;
+        try {
+          root.body.append(a);
+          a.click();
+        } finally {
+          a.remove();
+          view.setTimeout(() => URL.revokeObjectURL(src), 1500);
+        }
+        set(out, "downloaded", "已交付本地 ZIP。此确认已用完。");
+      }));
+      refreshF1 = () => {
+        select.disabled = busy;
+        preview.disabled = busy || select.selectedOptions.length < 1 || select.selectedOptions.length > 16;
+        primary.disabled = busy || phase !== "quoted";
+        high.disabled = busy || phase !== "high";
+        high.hidden = phase !== "high";
+        download.disabled = busy || phase !== "approved";
+      };
+    }
+    if (pvEnabled && pvPlan !== void 0) {
+      const group = element(panel, "fieldset");
+      element(group, "legend", "Pack_04 · 本地预演");
+      const out = status(group, "pv");
+      set(out, "idle", "请先查看已配置的本地方案。不会上传素材。");
+      const list = element(group, "ul");
+      let current = null;
+      const clear = () => {
+        current = null;
+        list.replaceChildren();
+      };
+      const review = button(group, "pv-review", "查看本地方案", () => void run(out, clear, async () => {
+        clear();
+        const ready = readReview(await api.pvReview(pvPlan));
+        current = ready;
+        set(out, "reviewed", ready.label + "，" + ready.inputs + " 个输入。该预审尚未验证素材字节，确认后才本地生成。");
+        for (const name of PACK04_NAMES) element(list, "li", name);
+      }));
+      const publish = button(group, "pv-confirm", "确认生成本地预演", () => void run(out, clear, async () => {
+        const reviewed = current;
+        clear();
+        if (!reviewed || performance.now() >= reviewed.deadline) {
+          set(out, "expired", "预审已过期，请重新查看本地方案。");
+          return;
+        }
+        const issued = record(await api.pvMaterialize(pvPlan, reviewed.correlation, reviewed.snapshot));
+        if (!issued || issued.action !== "pack04" || issued.status !== "running" || !lowerHex(issued.job_id, 24)) return bad();
+        const jobId = issued.job_id;
+        const deadline = performance.now() + 12e4;
+        lockLegacy(true);
+        try {
+          set(out, "running", "正在核对本地素材并生成预演。");
+          while (active && performance.now() < deadline) {
+            const job = record(await api.pvJob(jobId));
+            if (!job || job.job_id !== jobId || job.action !== "pack04") return bad();
+            if (job.status === "failed") return bad();
+            if (job.status === "succeeded") {
+              const receipt = record(job.result), files = record(receipt?.artifacts);
+              if (!receipt || receipt.status !== "published" || receipt.pack_id !== "pack_04_anime_book_pv" || typeof receipt.durability_confirmed !== "boolean" || !files || Object.keys(files).length !== PACK04_NAMES.length || !PACK04_NAMES.every((name) => sha(files[name]))) return bad();
+              for (const name of PACK04_NAMES) element(list, "li", name + " · " + files[name]);
+              set(out, receipt.durability_confirmed ? "published" : "durability-unconfirmed", receipt.durability_confirmed ? "本地预演已生成。下方仅显示文件名和 SHA-256。" : "本地预演已发布，但未确认持久化，请先检查。");
+              return;
+            }
+            if (job.status !== "running") return bad();
+            await new Promise((resolve) => view.setTimeout(resolve, 250));
+          }
+          if (active) set(out, "timeout", "本地作业仍可能运行，请检查状态。不会自动重试。");
+        } finally {
+          lockLegacy(false);
+        }
+      }));
+      refreshPv = () => {
+        review.disabled = busy;
+        publish.disabled = busy || current === null;
+      };
+    }
+    panel.hidden = false;
+    refresh();
+  }
+
   // skills/flow-director/studio_web/src/timeline/index.ts
   function boardPreferences(root, projectId) {
     const prefix = "flow-director:" + projectId + ":";
@@ -872,15 +1155,18 @@
       void refresh();
     });
     jobs.bindDock();
+    bindLocalExports(root, client, boot.shots.map((shot) => shot.id), jobs.isBusy, jobs.lockWrites);
     async function refresh() {
       if (!client.enabled) return;
-      const id = ++refreshId;
+      const id2 = ++refreshId;
       try {
         const state = await client.state();
-        if (id !== refreshId) return;
+        if (id2 !== refreshId) return;
         inspector.updateStatus(state.shots);
         jobs.lockWrites(jobs.isBusy());
-        if (!jobs.isBusy() && state.active_job.status === "running") void jobs.resume(state.active_job);
+        if (!jobs.isBusy() && state.active_job.status === "running" && state.active_job.action !== "pack04") {
+          void jobs.resume(state.active_job);
+        }
       } catch (error) {
         flash(errorMessage(error));
       }
