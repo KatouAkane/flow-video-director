@@ -158,13 +158,16 @@ class Project:
         target = self.fds["output"]
         tmp = ".pv-stage-" + uuid4().hex
         os.mkdir(tmp, mode=0o700, dir_fd=target)
-        stage = _open_dir(target, tmp)
+        stage = None
+        created = None
         made: list[str] = []
         committed = False
         try:
+            created = os.stat(tmp, dir_fd=target, follow_symlinks=False)
+            stage = _open_dir(target, tmp)
             identity = _identity(stage, self.uid, directory=True)
-            if not self.same_mount(identity):
-                raise PvInputError("pv_cross_mount_output")
+            if not self.same_mount(identity) or identity[:2] != (created.st_dev, created.st_ino):
+                raise PvInputError("pv_stage_replaced")
             for name, body in artifacts.items():
                 fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                              0o600, dir_fd=stage)
@@ -191,15 +194,19 @@ class Project:
             return True
         finally:
             try:
-                if not committed:
-                    for name in made:
-                        os.unlink(name, dir_fd=stage)
-                    source = os.fstat(stage)
-                    entry = os.stat(tmp, dir_fd=target, follow_symlinks=False)
-                    if (source.st_dev, source.st_ino) == (entry.st_dev, entry.st_ino):
+                if not committed and created is not None:
+                    if stage is not None and made:
+                        for name in made:
+                            os.unlink(name, dir_fd=stage)
+                    try:
+                        entry = os.stat(tmp, dir_fd=target, follow_symlinks=False)
+                    except FileNotFoundError:
+                        entry = None
+                    if entry is not None and (created.st_dev, created.st_ino) == (entry.st_dev, entry.st_ino):
                         os.rmdir(tmp, dir_fd=target)
             finally:
-                os.close(stage)
+                if stage is not None:
+                    os.close(stage)
 
 
 @contextmanager
