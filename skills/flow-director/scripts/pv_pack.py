@@ -195,6 +195,12 @@ def _lyrics(grid: dict) -> bytes:
     return data
 
 
+def _impact_frames(peaks: list[int], fps: int, count: int) -> list[int | None]:
+    # Keep a terminal-window peak in the raw clock, but never promise a frame beyond the MP4.
+    ordinals = ((ms * fps + 999) // 1000 for ms in peaks)
+    return [n if n < count else None for n in ordinals]
+
+
 def assemble_pack_04(document: bytes, scope: ProjectScope, approvals: tuple[AssetApproval, ...],
                      captures: tuple[AssetCapture, ...]) -> PvPreview:
     """Build all three bytestrings or fail. Never publish, mux or open project media."""
@@ -221,7 +227,7 @@ def assemble_pack_04(document: bytes, scope: ProjectScope, approvals: tuple[Asse
                      "beat_ms": [round(t * 1000) for t in grid["beat_times_sec"]],
                      "downbeat_ms": [round(t * 1000) for t in grid["downbeat_times_sec"]],
                      "impact_peaks_ms": grid["impact_peaks_ms"],
-                     "impact_frames": [(ms * profile.fps + 999) // 1000 for ms in grid["impact_peaks_ms"]],
+                     "impact_frames": _impact_frames(grid["impact_peaks_ms"], profile.fps, video.frame_count),
                      "section_cuts": grid["section_cuts"], "words": grid["words"]},
         "artifacts": {"preview.mp4": {"mime": video.mime, "bytes": len(video.data), "sha256": video.sha256},
                       "lyrics.srt": {"mime": "application/x-subrip", "bytes": len(subtitles),
