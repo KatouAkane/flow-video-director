@@ -1,6 +1,7 @@
 import { bindCopy, bindInspector } from "../inspector/index.js";
 import { createStudioClient } from "../job-drawer/client.js";
 import { createJobDrawer } from "../job-drawer/index.js";
+import { bindLocalExports } from "../local-exports/index.js";
 import { showMediaModal } from "../monitor-hud/qa-view.js";
 import { bindModalControls, bindTimeline, boardPreferences, toastFor } from "../timeline/index.js";
 import { readBoardBootstrap } from "../types/bootstrap.js";
@@ -41,6 +42,7 @@ export function mountBoard(root: Document = document): void {
   void refresh();
   view.addEventListener("focus", () => { void refresh(); });
   jobs.bindDock();
+  bindLocalExports(root, client, boot.shots.map(shot => shot.id), jobs.isBusy, jobs.lockWrites);
 
   async function refresh(): Promise<void> {
     if (!client.enabled) return;
@@ -50,7 +52,9 @@ export function mountBoard(root: Document = document): void {
       if (id !== refreshId) return;
       inspector.updateStatus(state.shots);
       jobs.lockWrites(jobs.isBusy());
-      if (!jobs.isBusy() && state.active_job.status === "running") void jobs.resume(state.active_job);
+      if (!jobs.isBusy() && state.active_job.status === "running" && state.active_job.action !== "pack04") {
+        void jobs.resume(state.active_job);
+      }
     } catch (error) { flash(errorMessage(error)); }
   }
 }
