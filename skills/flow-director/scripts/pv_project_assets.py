@@ -19,7 +19,8 @@ from typing import Literal, Mapping
 
 from .comp_sampling import RgbaSprite
 
-Role = Literal["art_rgba8", "matte_rgba8", "native_grid", "dry_vocal_pcm16"]
+Role = Literal["art_rgba8", "matte_rgba8", "native_grid", "dry_vocal_pcm16",
+               "bgm_master_pcm16", "vocal_dry_wav"]
 GRID_LIMIT = 64 * 1024
 SPRITE_EDGE = 256
 WAV_HEADER = 44
@@ -27,6 +28,8 @@ WAV_LIMIT = WAV_HEADER + 3 * 96_000 * 2
 _CAPTURE_LIMITS = MappingProxyType({
     "art_rgba8": 4 + SPRITE_EDGE**2 * 4, "matte_rgba8": 4 + SPRITE_EDGE**2 * 4,
     "native_grid": GRID_LIMIT, "dry_vocal_pcm16": WAV_LIMIT,
+    # MusicMvPv/2: stereo master + dry, including MuseWish’s 350 ms release tail.
+    "bgm_master_pcm16": 44 + 160_800 * 4, "vocal_dry_wav": 128 + 160_800 * 8,
 })
 _MAX_CAPTURE_COUNT = 9
 _MAX_CAPTURE_BYTES = 3 * 1024**2
@@ -93,7 +96,7 @@ def bind_owned_assets(scope: ProjectScope, required: tuple[tuple[str, Role], ...
                       approvals: tuple[AssetApproval, ...], captures: tuple[AssetCapture, ...]) -> Mapping[str, bytes]:
     """Return immutable approved bytes for exactly the requested IDs and roles."""
     if (not _valid_scope(scope) or type(required) is not tuple or type(approvals) is not tuple
-            or type(captures) is not tuple or not 1 <= len(required) <= _MAX_CAPTURE_COUNT
+            or type(captures) is not tuple or not 1 <= len(required) <= _MAX_CAPTURE_COUNT + 1
             or len(approvals) != len(required) or len(captures) != len(required)):
         raise PvInputError("invalid_asset_snapshot")
     expected: dict[str, Role] = {}
@@ -102,6 +105,12 @@ def bind_owned_assets(scope: ProjectScope, required: tuple[tuple[str, Role], ...
                 or row[1] not in _CAPTURE_LIMITS or row[0] in expected):
             raise PvInputError("invalid_asset_request")
         expected[row[0]] = row[1]
+    roles = tuple(expected.values())
+    if len(roles) > _MAX_CAPTURE_COUNT or "bgm_master_pcm16" in roles or "vocal_dry_wav" in roles:
+        # Only the closed film layout may use a tenth capture or these audio roles.
+        if sorted(roles) != sorted(["art_rgba8"] * 6 + ["matte_rgba8", "native_grid",
+                                                      "bgm_master_pcm16", "vocal_dry_wav"]):
+            raise PvInputError("invalid_asset_snapshot")
     review: dict[str, AssetApproval] = {}
     total = 0
     for item in approvals:

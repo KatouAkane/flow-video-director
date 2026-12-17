@@ -7,14 +7,15 @@ from hashlib import sha256
 from hmac import compare_digest
 import json
 
-from . import pv_pack
+from . import pv_film, pv_pack
 from .pv_project_assets import (AssetApproval, AssetCapture, ProjectScope, PvInputError, _CAPTURE_LIMITS,
                                 read_json_bytes, valid_asset_id, valid_digest)
 from .pv_project_fs import Project, owner_project
 
 _APPROVAL_SCHEMA = "Flow/MusicMvPvAssets/1"
 _APPROVAL_LIMIT = 8192
-_EXTENSION = {"art_rgba8": "rgba8", "matte_rgba8": "rgba8", "native_grid": "json", "dry_vocal_pcm16": "wav"}
+_EXTENSION = {"art_rgba8": "rgba8", "matte_rgba8": "rgba8", "native_grid": "json", "dry_vocal_pcm16": "wav",
+              "bgm_master_pcm16": "wav", "vocal_dry_wav": "wav"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,7 +34,9 @@ def _digest(data: bytes) -> str:
 
 def _owner_review(project: Project, name: str) -> Review:
     doc = project.read("plans", name + ".json", pv_pack.PLAN_LIMIT)
-    plan = pv_pack.parse_plan(doc)
+    film = read_json_bytes(doc, pv_pack.PLAN_LIMIT, "invalid_pv_plan").get("schema") == pv_film.SCHEMA
+    plan = pv_film.parse_plan(doc) if film else pv_pack.parse_plan(doc)
+    slots = pv_film.SLOTS if film else pv_pack._SLOT_ROLES
     declaration = project.read("approvals", name + ".json", _APPROVAL_LIMIT)
     code = "pv_invalid_owner_approval_declaration"
     manifest = read_json_bytes(declaration, _APPROVAL_LIMIT, code)
@@ -42,7 +45,7 @@ def _owner_review(project: Project, name: str) -> Review:
             != (_APPROVAL_SCHEMA, plan.project_id, plan.project_revision, _digest(doc))):
         raise PvInputError(code)
     bindings = dict(plan.bindings)
-    expected = {bindings[slot]: role for slot, role in pv_pack._SLOT_ROLES if slot in bindings}
+    expected = {bindings[slot]: role for slot, role in slots if slot in bindings}
     rows = manifest["assets"]
     if type(rows) is not list or len(rows) != len(expected):
         raise PvInputError(code)
@@ -85,20 +88,28 @@ def run_local_preview(project_dir: str, name: str, *, review: bool, approve_snap
     try:
         with owner_project(project_dir, write=not review) as project:
             snapshot = _owner_review(project, name)
+            film = snapshot.plan.profile in pv_film.PROFILES
+            if film and check_selected is not None:
+                # Existing Studio confirmation describes a silent preview only.
+                raise PvInputError("pv_film_owner_cli_required")
             if check_selected is not None:
                 check_selected(project, snapshot)
             project.revalidate()
             output_name = f"{name}-{snapshot.digest[:20]}"
             output_dir = "pv/output/" + output_name
             if review:
-                return dict(status="review_only", pack_id=pv_pack.PACK_ID, profile=snapshot.plan.profile,
-                            input_count=len(snapshot.approved), snapshot_sha256=snapshot.digest,
-                            asset_bytes_verified=False, output_directory=output_dir)
+                result = dict(status="review_only", pack_id=pv_pack.PACK_ID, profile=snapshot.plan.profile,
+                              input_count=len(snapshot.approved), snapshot_sha256=snapshot.digest,
+                              asset_bytes_verified=False, output_directory=output_dir)
+                if film:
+                    result.update(duration_ms=3000, audio="bgm_master_only_aac", vocal_dry="mouth_cues_only")
+                return result
             if not compare_digest(snapshot.digest, approve_snapshot):
                 raise PvInputError("pv_review_snapshot_changed")
             project.require_unpublished(output_name)
             assets = _acquire(project, snapshot)
-            content = pv_pack.assemble_pack_04(snapshot.document, snapshot.scope, snapshot.approved, assets)
+            assemble = pv_film.assemble if film else pv_pack.assemble_pack_04
+            content = assemble(snapshot.document, snapshot.scope, snapshot.approved, assets)
             if _owner_review(project, name) != snapshot or _acquire(project, snapshot) != assets:
                 raise PvInputError("pv_input_snapshot_changed_before_publish")
             if check_selected is not None:
