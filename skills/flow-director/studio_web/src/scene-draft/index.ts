@@ -91,7 +91,7 @@ export function bindSceneDraft(root: Document): void {
   reset.dataset.control = "reset";
   const readout = el(el(panel, "p"), "output");
   readout.dataset.role = "frame-readout";
-  const graph = svg(panel, "svg", { viewBox: "0 0 320 112", width: "100%", height: "112", preserveAspectRatio: "none",
+  const graph = svg(panel, "svg", { viewBox: "0 0 320 112", width: "320", height: "112",
     role: "img", "aria-label": "Cubic Bézier 曲线和两个可拖动手柄" });
   graph.dataset.role = "curve";
   graph.style.touchAction = "none";

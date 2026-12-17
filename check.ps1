@@ -50,7 +50,11 @@ Write-Host "[3/4] Offline unit tests + CLI smoke from isolated system temp CWD"
 $TempWorkDir = Join-Path ([System.IO.Path]::GetTempPath()) ("fvd_check_" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $TempWorkDir -Force | Out-Null
 $PrevDontWriteBytecode = $env:PYTHONDONTWRITEBYTECODE
+$PrevProtectedRoots = $env:FLOW_PROTECTED_ROOTS
 $env:PYTHONDONTWRITEBYTECODE = "1"
+if ([string]::IsNullOrWhiteSpace($env:FLOW_PROTECTED_ROOTS)) {
+    $env:FLOW_PROTECTED_ROOTS = $ProjectRoot
+}
 try {
     Push-Location -LiteralPath $TempWorkDir
     try {
@@ -82,6 +86,7 @@ try {
     }
 } finally {
     $env:PYTHONDONTWRITEBYTECODE = $PrevDontWriteBytecode
+    $env:FLOW_PROTECTED_ROOTS = $PrevProtectedRoots
     if (Test-Path -LiteralPath $TempWorkDir) {
         Remove-Item -LiteralPath $TempWorkDir -Recurse -Force -ErrorAction SilentlyContinue
     }

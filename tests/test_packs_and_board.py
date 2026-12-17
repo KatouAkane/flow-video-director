@@ -12,7 +12,7 @@ class PacksAndBoardTests(unittest.TestCase):
     def test_motion_packs_clean_room_and_deterministic_api(self):
         packs_dir = ROOT / "skills/flow-director/packs"
         root_license = (ROOT / "LICENSE").read_text(encoding="utf-8")
-        self.assertIn("MIT License", root_license)
+        self.assertIn("PolyForm Noncommercial License 1.0.0", root_license)
         self.assertIn("Copyright", root_license)
         expected = {
             "pack_01_tvc_macro": (50, "9:16"),

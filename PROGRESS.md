@@ -1,7 +1,8 @@
 # PROGRESS — `flow-video-director`
 
-- **当前阶段**：**`v0.2.0` 四模式全栈导演台已封版热部署 + `Stage 0` 上云净基线就绪**（补齐跨平台 Linux 同源门禁 `scripts/check_portable.py` 与 `.codex/config.toml`；`128/128` 单测 + 真机浏览器双轨验收 `PASS`）
-- **单一硬门禁**：Windows `powershell -NoProfile -ExecutionPolicy Bypass -File .\check.ps1` ｜ Linux `python3 -B scripts/check_portable.py`（`128/128` 单测全绿，零 `cv2` / 零外网依赖 / 零字节码残留）
+- **当前阶段**：**`v0.3.0-g9`（`G1→G4/F0→G7/F1/F2 已验子集→G9` 云端重铸 + Windows 11 双轨终审封版 + `PolyForm-Noncommercial-1.0.0` 协议加固）**（2026-12-17）——完成 `studio_web` 全 TS 模块化导演台、开放协议桥（`stage1.py`）、F1 Flow Ingredients 手工素材包与 Gate 0 绑定、F2 本地预览 Cubic Bézier 运镜曲线草稿台（修复 `#flow-scene-draft` 输入框/滑块与 SVG 比例）、`Pack_04` 合成引擎及去个人绝对路径净化；RTX 5070 Laptop 实测 `render_pack` 真实硬件编码 `codec="h264_nvenc"`；Windows 11 `222` 项测试 + `flow:check` + 双主题三画幅浏览器视觉验收全绿。
+- **诚实未签边界**：`Pack_04` owner CLI 安全描述符落盘（`pv_project_fs.py`）显式限定 Linux（Windows 安全失败关闭）；F1 远端供应商真机联调、运镜持久化回写、全尺寸带声成片与剪映导出留待后续波次。
+- **单一硬门禁**：Windows `powershell -NoProfile -ExecutionPolicy Bypass -File .\check.ps1` + `npm.cmd run flow:check` ｜ Linux `python3 -B scripts/check_portable.py`（零 `cv2` / 零外网依赖 / 零字节码残留）
 
 ## 里程碑清单
 
@@ -15,3 +16,4 @@
 - [x] **`V020-W1`｜Schema `v0.2` + 时空双锁 `narrative_lock.py` + 叙事连戏/J-L Cut/外挂字幕 + Studio `work/processed` 非破坏异步后端 + `108/108` 单测** — *Codex `GPT-6.2 Astra` 构建 + `Carbon High` 盲审 `PASS`*（2026-12-13）
 - [x] **`V020-W2`｜Studio 洋葱皮靶心 HUD + 非破坏后期交互台 + `pack_03_narrative_cinema` 三画幅电影动效包 + `115/115` 单测** — *Codex `GPT-6.2 Astra` 构建 + `Carbon High` 代码/浏览器双轨盲审 `PASS`*（2026-12-13）
 - [x] **`v0.2.0`（`V020-W3` 收官）｜`colab_3d_v2v` 声明式 3D 运镜（0 算力纯 NumPy 线框预演 + 无头 Blender 编译器）+ 2TB Drive 14 底座双模云端 ComfyUI + 本机 `127.0.0.1:8188` HTTP/`/ws` 透明鉴权代理桥 + `128/128` 单测** — *Codex `GPT-6.2 Astra` 构建 + `Carbon High` 双轨终审 `PASS` 并实机热同步*（2026-12-13）
+- [x] **`v0.3.0-g9`（`G1→G4→G7 已验子集→G9` 收官）｜`studio_web` TS 模块化重铸 + Bunko/Comfy/MuseWish 开放协议桥 + F1 Ingredients 手工包/Gate 0 锁 + F2 本地 Cubic Bézier 运镜草稿台与 `Pack_04` 2.5D 合成内核 + RTX 5070 `h264_nvenc` 实片验证 + `PolyForm` 防商用协议封版（`222` 测试 PASS）** — *Dot `6×6.3 Astra` 构建 + `Carbon High` Windows/浏览器双轨终审 `PASS`*（2026-12-17）

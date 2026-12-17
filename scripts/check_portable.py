@@ -141,6 +141,7 @@ def main(argv: list[str] | None = None) -> int:
     env = {
         **os.environ,
         "PYTHONDONTWRITEBYTECODE": "1",
+        "FLOW_PROTECTED_ROOTS": os.environ.get("FLOW_PROTECTED_ROOTS") or str(PROJECT_ROOT),
     }
     with tempfile.TemporaryDirectory(prefix="fvd_check_") as tmp_dir:
         tmp_path = Path(tmp_dir)

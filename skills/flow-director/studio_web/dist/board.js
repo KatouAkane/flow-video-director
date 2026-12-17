@@ -1,4 +1,4 @@
-/* flow-board-v1 source=ae3c3f826ff45041bccf4173d87a237fd898d51d41ac3be635ef3890e8ea8a02 payload=fb0bee4cc0053f2f181a57e8e68cff394b0543346689a0326242346f790aa70e */
+/* flow-board-v1 source=a86550c0d66ac2a3ba6f57a7aa7c3dea59863129ded2702db407aa584e125b5b payload=1c8052beefce05a21db6810f0c3c05deff7a30cb2a28c444435e7625de0d80cb */
 "use strict";
 "use strict";
 (() => {
@@ -1129,9 +1129,8 @@
     readout.dataset.role = "frame-readout";
     const graph = svg(panel, "svg", {
       viewBox: "0 0 320 112",
-      width: "100%",
+      width: "320",
       height: "112",
-      preserveAspectRatio: "none",
       role: "img",
       "aria-label": "Cubic Bézier 曲线和两个可拖动手柄"
     });

@@ -9,7 +9,7 @@ from decimal import Decimal
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-SOURCE_ROOT = Path(r"d:\ai\gemini\Software Engineering\projects\flow-video-director").resolve()
+SOURCE_ROOT = Path(os.path.expandvars(os.getenv("FLOW_SOURCE_ROOT") or str(ROOT))).expanduser().resolve()
 PLUGINS_ROOT = (Path.home() / ".gemini" / "config" / "plugins").resolve()
 HOST_CONFIG_FILE = (Path.home() / ".gemini" / "config" / "config.json").resolve()
 SCHEMA = json.loads((ROOT / "schemas/project_plan.schema.json").read_text(encoding="utf-8"))
