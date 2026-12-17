@@ -54,6 +54,13 @@ class G18AuditTests(unittest.TestCase):
             reader, approved, _ = self.evidence(upstream=edit)
             with self.assertRaisesRegex(io.EvidenceError, "g18_upstream_not_executed"):
                 cut.ApprovedInputs(reader, approved)
+        for invalid in ("a" * 64, "A" * 40, cut.BASES["flow"][1], None):
+            def edit_pin(records):
+                records["flow"]["head_sha"] = invalid
+                return records
+            reader, approved, _ = self.evidence(upstream=edit_pin)
+            with self.subTest(head=invalid), self.assertRaisesRegex(io.EvidenceError, "g18_upstream_not_executed"):
+                cut.ApprovedInputs(reader, approved)
         for relative in ("../reference.png", "a//b.png", "layers/stem.png.", "layers/CON.png", "muse\\audio.wav"):
             with self.subTest(relative=relative), self.assertRaisesRegex(io.EvidenceError, "g18_path"):
                 io.relative(relative)

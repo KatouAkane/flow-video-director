@@ -86,3 +86,124 @@ jobs:
           $env:FLOW_WIN_PV_TMP = $homePath
           python -B -m unittest discover -s tests -p 'test_g12_windows_pv_fs.py' -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  g18-canonical:
+    if: ${{ github.event_name == 'push' && github.repository == 'KatouAkane/flow-video-director-dot' && github.ref == 'refs/heads/dot/g17-wave-plus-flow' }}
+    needs: [portable-gate, windows-native-pv]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      G18_BUNKO_SHA: "bdc5a527c10b002481cb62bd1ece395cd1df8b03"
+      G18_COMFY_SHA: "74fc28fc4fbecffdc59ae1693fc2c840952da817"
+      G18_MUSE_SHA: "772bd799a40767123e2d05437df57ad4af869536"
+      G18_FLOW_SHA: "${{ github.sha }}"
+    steps:
+      - name: Check out bunko candidate
+        uses: actions/checkout@v4
+        with:
+          repository: KatouAkane/bunko-illustrator-dot
+          ref: bdc5a527c10b002481cb62bd1ece395cd1df8b03
+          path: repos/bunko-illustrator-dot
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out comfy candidate
+        uses: actions/checkout@v4
+        with:
+          repository: KatouAkane/comfy-scratch-studio-dot
+          ref: 74fc28fc4fbecffdc59ae1693fc2c840952da817
+          path: repos/comfy-scratch-studio-dot
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out muse candidate
+        uses: actions/checkout@v4
+        with:
+          repository: KatouAkane/muse-wish-studio-dot
+          ref: 772bd799a40767123e2d05437df57ad4af869536
+          path: repos/muse-wish-studio-dot
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out flow candidate
+        uses: actions/checkout@v4
+        with:
+          repository: KatouAkane/flow-video-director-dot
+          ref: ${{ github.sha }}
+          path: repos/flow-video-director-dot
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install trusted runner dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg libsndfile1
+          python3 -m pip install --disable-pip-version-check pillow numpy scipy soundfile fastapi uvicorn python-multipart pypinyin httpx
+          npm ci --prefix repos/comfy-scratch-studio-dot --no-audit --no-fund
+      - name: Execute canonical synthetic cut at four exact source heads
+        id: canonical
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          scratch="$(mktemp -d "$(realpath "$RUNNER_TEMP")/g18-cut001.XXXXXXXX")"
+          checkout_root="$(realpath "$GITHUB_WORKSPACE/repos")"
+          pins="$scratch/pins.json"
+          result="$scratch/result"
+          printf 'result=%s\n' "$result" >> "$GITHUB_OUTPUT"
+          python3 -B - "$pins" <<'PY'
+          import json
+          import os
+          import re
+          import sys
+          pins = {name: os.environ["G18_" + name.upper() + "_SHA"]
+                  for name in ("bunko", "comfy", "muse", "flow")}
+          if not all(re.fullmatch("[0-9a-f]{40}", sha) for sha in pins.values()):
+              raise SystemExit("invalid G18 source pins")
+          with open(sys.argv[1], "x", encoding="ascii") as handle:
+              json.dump(pins, handle, sort_keys=True)
+          PY
+          python3 -B "$checkout_root/flow-video-director-dot/scripts/prepare_g18_cut.py" \
+            --checkout-root "$checkout_root" --pins "$pins" --out "$result"
+      - name: Report bounded synthetic-case stage on failure
+        if: ${{ failure() && steps.canonical.outputs.result != '' }}
+        env:
+          G18_RESULT: ${{ steps.canonical.outputs.result }}
+        shell: bash
+        run: |
+          python3 -B - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+          result = Path(os.environ["G18_RESULT"])
+          record = result / "g18_driver_failed.json"
+          if record.is_file() and record.stat().st_size <= 65536:
+              data = json.loads(record.read_text(encoding="ascii"))
+              for field in ("stage", "code"):
+                  value = data.get(field, "")
+                  if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,120}", value):
+                      value = "unavailable"
+                  print(f"{field}={value}")
+              for event in data.get("executions", [])[-1:]:
+                  code = event.get("native_code", "")
+                  if isinstance(code, str) and re.fullmatch(r"(?:g18|anime)_[a-z0-9_]{1,90}", code):
+                      print("native_code=" + code)
+          PY
+      - name: Publish verified synthetic media and receipt only
+        uses: actions/upload-artifact@v4
+        with:
+          name: g18-cut001-${{ github.sha }}-${{ github.run_id }}-a${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            ${{ steps.canonical.outputs.result }}/g18_driver_evidence.json
+            ${{ steps.canonical.outputs.result }}/inputs/g18_input_receipt.json
+            ${{ steps.canonical.outputs.result }}/inputs/muse/D/mixed_master.wav
+            ${{ steps.canonical.outputs.result }}/rendered/cut_001_clubroom_sunset.mp4
+            ${{ steps.canonical.outputs.result }}/rendered/dialogue.ass
+            ${{ steps.canonical.outputs.result }}/rendered/dialogue.vtt
+            ${{ steps.canonical.outputs.result }}/rendered/g18_cut_evidence.json

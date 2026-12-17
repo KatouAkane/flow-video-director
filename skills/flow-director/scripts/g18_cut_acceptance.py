@@ -7,6 +7,7 @@ from io import BytesIO
 import json
 import math
 from pathlib import Path
+import re
 from struct import unpack_from
 import sys
 
@@ -63,7 +64,8 @@ class ApprovedInputs:
         for key, (repo, base, branch) in BASES.items():
             own = io.record(upstream[key], "repository base_sha head_sha branch native_cli_exit", "g18_bad_sources")
             is_real = own["repository"] == "KatouAkane/" + repo and own["base_sha"] == base \
-                and own["branch"] == branch and io.sha(own["head_sha"]) and own["head_sha"] != base \
+                and own["branch"] == branch and type(own["head_sha"]) is str \
+                and re.fullmatch(r"[0-9a-f]{40}", own["head_sha"]) and own["head_sha"] != base \
                 and type(own["native_cli_exit"]) is int and own["native_cli_exit"] == 0
             io.require(is_real, "g18_upstream_not_executed")
         self.sources = upstream
