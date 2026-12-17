@@ -2,7 +2,7 @@
 name: flow-director
 description: >-
   面向 Windows 11 + RTX 5070 Laptop (8GB NVENC) 的零封号 Google Flow 商业大片（tvc_trailer）
-  与 4K 零漂移无缝循环动态壁纸（live_wallpaper）、时空双锁叙事（narrative_cut）与 3D 运镜（colab_3d_v2v）的 v0.2.0 导演技能。内置 Gate 0~3 四道 0-Token
+  与 4K 零漂移无缝循环动态壁纸（live_wallpaper）、时空双锁叙事（narrative_cut）与 3D 运镜（colab_3d_v2v）的 v0.3.0 导演技能。内置 Gate 0~3 四道 0-Token
   确定性门禁（事前积分报价熔断、深暗底抠图白边检测、相邻帧像素位移抓隐性跳帧与 12 帧截尾、
   Clean Base Patch 环带线性亮度羽化无损去水印）、内置 browser 子代理操控官方 https://flow.google.com/
   直导原生 720p 交互剧本、flow_inbox 离线导演台兜底、只读 research 子代理审图缓存隔离模板、
@@ -10,7 +10,7 @@ description: >-
   （visual_dna.json locked_ref_image）的松耦合联动。
 ---
 
-# Flow Video Director · v0.2.0 四模式导演主控（`flow-director`）
+# Flow Video Director · v0.3.0 四模式导演主控（`flow-director`）
 
 本技能统筹 **`tvc_trailer`（商业微距 TVC / 开源产品与桌面软件首发宣传片）** 与 **`live_wallpaper`（4K 零漂移无缝循环动态壁纸 / 小说动态立绘）** 双主线制片，所有计算型质检、去水印、频谱筛音与硬件编码均由本地 0-Token Python 引擎 `scripts/director_cli.py`（仅依赖 Python 3 标准库 + `Pillow` + `NumPy`，零 `cv2`）完成。
 

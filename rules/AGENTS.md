@@ -1,4 +1,4 @@
-# Flow Video Director — v0.2.0 四模式制片常驻铁律
+# Flow Video Director — v0.3.0 四模式制片常驻铁律
 
 当本插件启用并处理产品宣传片、商业微距 TVC、4K 无缝循环动态壁纸、小说角色动态立绘或 Google Flow 视频管线任务时，必须无条件遵守以下七条铁律：
 

@@ -141,7 +141,7 @@ def parser():
     p.add_argument("--start-frame", type=int, default=0)
     p.add_argument("--frames", type=int)
     p.add_argument("--config", help="Typography JSON 文件")
-    p = commands.add_parser("render-pv", help="本机项目内的 Anime Book PV 预览（Linux，仅显式确认且不覆盖）",
+    p = commands.add_parser("render-pv", help="本机 Anime Book PV 预演或成片（Linux 或本地 NTFS，须显式确认且不覆盖）",
                             epilog="Provision owner-only pv/plans, pv/approvals, pv/assets and pv/output. "
                                    "An owner declaration uses Flow/MusicMvPvAssets/1, project_id, project_revision, "
                                    "plan_sha256 and exact asset_id/role/byte_length/sha256 rows. Use --review first.")

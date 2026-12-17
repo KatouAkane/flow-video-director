@@ -1,4 +1,4 @@
-# ARCHITECTURE — `flow-video-director` 技术架构与心脏引擎契约（v0.2.0）
+# ARCHITECTURE — `flow-video-director` 技术架构与心脏引擎契约（v0.3.0 候选）
 
 ## 1. 本机运行环境基线（实测事实，严禁盲猜依赖）
 

@@ -1,7 +1,14 @@
-# Flow Video Director · v0.2.0 四模式导演台
+# Flow Video Director · v0.3.0 四模式导演台
 
 > **硬件靶向**：Windows 11 + **NVIDIA GeForce RTX 5070 Laptop GPU（8GB VRAM · Blackwell `NVENC`）** + 弹性 Colab（`L4 22.5G` / `A100 80G`）安全卸载  
-> **许可证合规**：100% `MIT` / `Apache-2.0` 洁净室架构（零外网 CDN 强依赖、零 `cv2` 依赖）
+> **许可证**：插件、Python 管线与 Studio Web Board 采用 [PolyForm Noncommercial 1.0.0](LICENSE)。前三个 HTML 动效包各自采用 MIT，见 [第三方声明](THIRD_PARTY_NOTICES.md)。
+
+## v0.3.0 候选验收范围
+
+- Studio：已选工程可在本机同源鉴权下保存当前镜头的运镜关键帧与 Cubic-Bézier；导出的 `file://` 导演台仍只读，不能保存。
+- Pack_04：见 [三秒 1080p 成片手册](docs/PACK_04_FILM.md)。`render-pv` 先审阅再确认，两个画幅均生成 H.264 + AAC；只把 MuseWish `bgm_master.wav` 混入成片，`vocal_dry.wav` 仅控闭/半开/张口。旧预演保持静音。不是整歌导出或 NVENC 测试。
+- Seedance：具备本地 Gate 0 凭据绑定、互斥模式规划、异步适配器与账本的离线测试；无实时价格、真实请求或扣费验证。未配置的可信宿主不开放付费请求。
+- 工程交接：Ubuntu 使用合成项目、Chromium 与真实 FFmpeg；Windows Server 2022 另验本地 NTFS 目录句柄和原子不覆盖。两项是独立证据，不等于在 Windows 11/RTX 5070 上跑通真实素材、NVENC 成片或 Tier-3 热同步。本候选未发布 Release。
 
 ## 核心能力
 

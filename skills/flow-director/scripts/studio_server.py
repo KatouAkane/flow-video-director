@@ -602,7 +602,7 @@ class StudioHandler(BaseHTTPRequestHandler):
         if self.command == "GET" and url.path == "/api/health":
             # Host/Origin checked above. Never expose project, token or local state.
             return self.send_json(dict(ok=True, status="ok", service="flow-video-director",
-                                       version="0.2.1", protocols=[stage1.GRID]))
+                                       version="0.3.0", protocols=[stage1.GRID]))
         if self.command == "GET" and url.path in ("/", "/director_board.html"):
             page = studio.page().encode()
             self.headers_for(200, "text/html; charset=utf-8", len(page))

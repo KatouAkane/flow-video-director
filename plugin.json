@@ -1,7 +1,7 @@
 {
   "name": "flow-video-director",
   "displayName": "Flow Video Director · 四模式导演台与 3D 云端运镜",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "为商业 TVC、4K 循环壁纸、时空双锁叙事短片和 3D 运镜提供报价、720p 素材质检、非破坏后期与 NVENC 合片。支持本机线框预演、Blender、2TB Drive 和双模式 Colab ComfyUI 代理桥。",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

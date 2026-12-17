@@ -40,6 +40,14 @@ The first command checks the declaration only. After verifying its profile,
 audio policy and snapshot, supply the exact returned snapshot_sha256 to the
 second. The owner transaction checks every capture before rendering and again
 before publication. A changed input or failed codec/probe publishes nothing.
+Use an owner-only project on Linux or fixed local NTFS. Windows requires the
+current account to own the project and its inputs; only the owner, SYSTEM
+and administrators may have modifying access. Use the real long path, not a
+shortcut, junction, symlink, alternate stream, network share or 8.3 alias.
+Windows reports durability_confirmed=false after a successful no-replace
+publish because directory crash durability is not asserted. This is not a
+publication failure: inspect existing output; do not confirm again.
+
 The returned output_directory contains preview.mp4 (<8 MiB), lyrics.srt and
 preview.json. A second confirmation cannot replace an existing directory.
 See [the synthetic two-profile regression](../tests/test_g12_pv_film.py) for
