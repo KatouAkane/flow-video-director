@@ -34,6 +34,18 @@ def now_value(value):
     return type(value) is int and 0 <= value < (1 << 53)
 
 
+def _strict_object(pairs):
+    record = {}
+    for key, value in pairs:
+        check(key not in record)
+        record[key] = value
+    return record
+
+
+def _reject_constant(_value):
+    raise LedgerError('invalid_ledger')
+
+
 def local_stat(path, directory=False):
     info = path.lstat()
     check((stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode))
@@ -83,16 +95,26 @@ class FlowJobsLedger:
             before = local_stat(self.index)
         except FileNotFoundError:
             return data
-        with self.index.open('rb') as stream:
+        flags = (os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
+                 | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_CLOEXEC', 0))
+        fd = os.open(self.index, flags)
+        with os.fdopen(fd, 'rb') as stream:
             check(os.path.samestat(before, os.fstat(stream.fileno()))
                   and os.path.samestat(before, local_stat(self.index)), 'ledger_file_changed')
             raw = stream.read(MAX_BYTES + 1)
+            after = os.fstat(stream.fileno())
+            named = local_stat(self.index)
+            check(os.path.samestat(before, after) and os.path.samestat(before, named)
+                  and (before.st_size, before.st_mtime_ns, before.st_ctime_ns) ==
+                      (after.st_size, after.st_mtime_ns, after.st_ctime_ns) ==
+                      (named.st_size, named.st_mtime_ns, named.st_ctime_ns), 'ledger_file_changed')
         check(len(raw) <= MAX_BYTES)
         try:
-            data = json.loads(raw)
-        except (ValueError, RecursionError) as error:
-            raise LedgerError('invalid_ledger') from error
-        check(type(data) is dict and set(data) == {'schema', 'jobs', 'claims'} and data['schema'] == 1)
+            data = json.loads(raw.decode('ascii'), object_pairs_hook=_strict_object, parse_constant=_reject_constant)
+        except (ValueError, RecursionError):
+            raise LedgerError('invalid_ledger') from None
+        check(type(data) is dict and set(data) == {'schema', 'jobs', 'claims'}
+              and type(data['schema']) is int and data['schema'] == 1)
         jobs, claims = data['jobs'], data['claims']
         check(type(jobs) is dict and type(claims) is dict and len(jobs) <= MAX_ENTRIES and len(claims) <= MAX_ENTRIES)
         for key, row in jobs.items():
@@ -100,7 +122,8 @@ class FlowJobsLedger:
                   and (row['task'] is None or token(_TASK, row['task'])))
         for key, row in claims.items():
             check(token(_SHA, key) and type(row) is dict and set(row) == {'at', 'job'} and now_value(row['at'])
-                  and row['job'] in jobs and jobs[row['job']]['task'] is not None)
+                  and token(_SHA, row['job']) and row['job'] in jobs
+                  and jobs[row['job']]['task'] is not None and row['at'] >= jobs[row['job']]['at'])
         return data
 
     def _write(self, data):
@@ -114,15 +137,41 @@ class FlowJobsLedger:
                 out.write(raw)
                 out.flush()
                 os.fsync(out.fileno())
+                staged = os.fstat(out.fileno())
             self._same_root()
             try:
                 local_stat(self.index)
             except FileNotFoundError:
                 pass
-            os.replace(temp, self.index)
+            self._replace(temp, staged)
         finally:
             if temp is not None:
                 temp.unlink(missing_ok=True)
+
+    def _replace(self, temp, staged):
+        try:
+            if os.name == 'nt':
+                # Process-restart atomicity only. Full NTFS power-loss durability
+                # is not proven by Python's atomic replacement or this ledger.
+                check(os.path.samestat(staged, local_stat(temp)), 'ledger_temp_changed')
+                os.replace(temp, self.index)
+                return
+            check(os.name == 'posix' and hasattr(os, 'O_DIRECTORY') and hasattr(os, 'O_NOFOLLOW'),
+                  'ledger_durability_unconfirmed')
+            fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, 'O_CLOEXEC', 0))
+            try:
+                check(os.path.samestat(self.identity, os.fstat(fd)), 'ledger_root_changed')
+                named = os.stat(temp.name, dir_fd=fd, follow_symlinks=False)
+                check(stat.S_ISREG(named.st_mode) and named.st_nlink == 1 and os.path.samestat(staged, named),
+                      'ledger_temp_changed')
+                os.replace(temp.name, self.index.name, src_dir_fd=fd, dst_dir_fd=fd)
+                # Atomic naming and persistence are separate. A failure here may
+                # leave a visible reservation; never undo it or proceed to POST.
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        except (OSError, NotImplementedError):
+            raise LedgerError('ledger_durability_unconfirmed') from None
 
     @contextmanager
     def _transaction(self):
@@ -138,7 +187,10 @@ class FlowJobsLedger:
             try:
                 with held(fd):
                     self._same_root()
+                    check(os.path.samestat(os.fstat(fd), local_stat(self.lock)), 'ledger_lock_changed')
                     yield self._read()
+                    self._same_root()
+                    check(os.path.samestat(os.fstat(fd), local_stat(self.lock)), 'ledger_lock_changed')
             except (BlockingIOError, PermissionError) as error:
                 raise LedgerError('ledger_busy_or_unavailable') from error
         finally:

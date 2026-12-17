@@ -186,6 +186,7 @@ class SeedanceProvider:
         need(self.ledger.reserve(job, now), 'submission_already_reserved')
         reply = await asyncio.to_thread(self.transport, 'POST', JOBS, key,
                                         json.dumps(body, ensure_ascii=False, separators=(',', ':')).encode('utf8'))
+        need(type(reply) is dict, 'provider_task_unknown_no_retry')
         task = reply.get('id')
         need(token(TASK_ID, task), 'provider_task_unknown_no_retry')
         self.ledger.attach_task(job, task)
@@ -197,6 +198,7 @@ class SeedanceProvider:
         need(task is not None, 'no_resumable_task')
         key = _credential(snapshot.scope.ark_account_scope, self.credentials).api_key
         reply = await asyncio.to_thread(self.transport, 'GET', f'{JOBS}/{task}', key, None)
+        need(type(reply) is dict, 'invalid_provider_reply')
         status = reply.get('status')
         need(reply.get('id') == task and status in ('queued', 'running', 'succeeded', 'failed', 'expired', 'cancelled'),
              'invalid_provider_reply')
@@ -204,9 +206,14 @@ class SeedanceProvider:
         if status == 'succeeded':
             content = reply.get('content')
             value = content.get('video_url') if type(content) is dict else None
-            need(type(value) is str and 0 < len(value) <= 4096, 'invalid_provider_reply')
-            url = urlsplit(value)
-            need(url.scheme == 'https' and url.hostname and not url.username and not url.password and not url.fragment,
-                 'invalid_provider_reply')
+            need(type(value) is str and 0 < len(value) <= 4096
+                 and all(33 <= ord(c) < 127 for c in value), 'invalid_provider_reply')
+            try:
+                url = urlsplit(value)
+                valid = (url.scheme == 'https' and url.hostname and url.username is None
+                         and url.password is None and not url.fragment and url.port in (None, 443))
+            except ValueError:
+                raise SeedanceError('invalid_provider_reply') from None
+            need(valid, 'invalid_provider_reply')
             result['video_url'] = value  # caller may present privately; ledger and logs never store it
         return result
