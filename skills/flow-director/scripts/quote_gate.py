@@ -355,6 +355,11 @@ def validate_project_plan(plan, output_dir=None):
     for index, shot in enumerate(plan["shots"]):
         sid = shot["shot_id"]
         kind = shot["kind"]
+        if "comp_layers" in shot:
+            track = shot["comp_layers"][0]["tracks"]["position"]
+            start, middle, end = (k["ms"] for k in track)
+            if not (start == 0 < middle < end == round(shot["duration_sec"] * 1000)):
+                errors.append(f"{sid}: camera keys must span the shot in increasing milliseconds")
         if not index and shot.get("relay_from_prev_tail"):
             errors.append(f"{sid}: first shot cannot relay_from_prev_tail")
         rig = shot.get("camera_rig_3d")

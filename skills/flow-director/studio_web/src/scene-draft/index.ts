@@ -1,13 +1,18 @@
-/** A page-local synthetic position track: never a Pack_04 scene or persisted edit. */
+/** Offline geometry stays page-local; Studio loads a single shot only on request. */
+import type { StudioClient } from "../job-drawer/client.js";
+type MotionState = {
+  shot_id: string; revision: string; saved: boolean;
+  keys: Key[]; focal_mm: 35 | 50; preview_fps: 50 | 60;
+};
 type XYZ = [number, number, number];
 type Ease = [number, number, number, number];
 type Key = { ms: number; pose: XYZ; ease: Ease };
 const endMs = 3000;
 const graphW = 320, graphH = 112, pad = 10;
-const initial = (): Key[] => [
+const initial = (duration = endMs): Key[] => [
   { ms: 0, pose: [0, 0, 36], ease: [1, 0, 1, 0] },
-  { ms: 2400, pose: [8, 0, 36], ease: [.25, .1, .25, 1] },
-  { ms: endMs, pose: [12, 2, 24], ease: [0, 0, 1, 1] },
+  { ms: Math.floor(duration * 4 / 5), pose: [8, 0, 36], ease: [.25, .1, .25, 1] },
+  { ms: duration, pose: [12, 2, 24], ease: [0, 0, 1, 1] },
 ];
 const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n));
 const axis = (a: number, b: number, u: number) => {
@@ -35,7 +40,7 @@ function sample(keys: Key[], frame: number, fps: 50 | 60): { pose: XYZ; ratio: n
   return { pose: [mix(0), mix(1), clamp(mix(2), 2, 100)], ratio };
 }
 
-export function bindSceneDraft(root: Document): void {
+export function bindSceneDraft(root: Document, client: StudioClient, isBusy: () => boolean): void {
   const anchor = root.querySelector(".panel.reel"), activeView = root.defaultView;
   // The server always supplies this native branding icon; borrow its DOM namespace.
   const boardIconNamespace = root.querySelector(".brand > svg.icon")?.namespaceURI;
@@ -57,8 +62,8 @@ export function bindSceneDraft(root: Document): void {
   panel.id = "flow-scene-draft";
   panel.className = "panel";
   anchor.after(panel);
-  el(panel, "summary", "运镜草稿 · 仅预览/不保存");
-  el(panel, "p", "仅用内置几何示例。调整不会保存、导出或改变分镜。");
+  const heading = el(panel, "summary", "运镜草稿 · 仅预览/不保存");
+  const scope = el(panel, "p", "仅用内置几何示例。调整不会保存、导出或改变分镜。");
   const control = el(panel, "fieldset");
   el(control, "legend", "镜头与关键帧");
   const menu = (text: string, name: string, options: readonly [string, string][]) => {
@@ -94,6 +99,7 @@ export function bindSceneDraft(root: Document): void {
   const graph = svg(panel, "svg", { viewBox: "0 0 320 112", width: "320", height: "112",
     role: "img", "aria-label": "Cubic Bézier 曲线和两个可拖动手柄" });
   graph.dataset.role = "curve";
+  graph.setAttribute("preserveAspectRatio", "xMidYMid meet");
   graph.style.touchAction = "none";
   const trace = svg(graph, "path", { fill: "none", stroke: "var(--text)", "stroke-width": "2" });
   const grab = [svg(graph, "circle", { r: "8", fill: "var(--text)" }), svg(graph, "circle", { r: "8", fill: "var(--text)" })];
@@ -112,13 +118,14 @@ export function bindSceneDraft(root: Document): void {
   let keys = initial(), selected = 0, ordinal = 0, fps: 50 | 60 = 60, focal: 35 | 50 = 35;
   let animation: number | null = null;
   let drag: { pointer: number; handle: number } | null = null;
-  const allowed = () => Math.ceil(endMs * fps / 1000) - 1;
+  const allowed = () => Math.ceil(keys[2].ms * fps / 1000) - 1;
   const xPixel = (v: number) => pad + v * (graphW - 2 * pad);
   const yPixel = (v: number) => pad + (2 - v) * (graphH - 2 * pad) / 4;
   function draw(): void {
     const at = keys[selected];
     const out = sample(keys, ordinal, fps), [x, y, z] = out.pose;
     const [x1, y1, x2, y2] = at.ease;
+    time.max = String(keys[2].ms);
     time.value = String(at.ms);
     time.disabled = selected !== 1;
     poseInputs.forEach((input, k) => input.value = String(at.pose[k]));
@@ -179,7 +186,7 @@ export function bindSceneDraft(root: Document): void {
   reset.addEventListener("click", e => {
     if (!e.isTrusted) return;
     pause(); drag = null;
-    keys = initial(); selected = ordinal = 0; fps = 60; focal = 35;
+    keys = initial(keys[2].ms); selected = ordinal = 0; fps = 60; focal = 35;
     rate.value = "60"; lens.value = "35"; which.value = "0"; draw();
   });
   play.addEventListener("click", e => {
@@ -198,22 +205,108 @@ export function bindSceneDraft(root: Document): void {
   });
   panel.addEventListener("toggle", () => { if (!panel.open) { drag = null; pause(); } });
   grab.forEach((handle, k) => handle.addEventListener("pointerdown", e => {
-    if (!e.isTrusted || e.button !== 0 || selected === keys.length - 1) return;
+    if (!e.isTrusted || control.disabled || e.button !== 0 || selected === keys.length - 1) return;
     pause();
     graph.setPointerCapture(e.pointerId);
     drag = { pointer: e.pointerId, handle: k };
   }));
   graph.addEventListener("pointermove", e => {
     if (!e.isTrusted || drag?.pointer !== e.pointerId || selected === keys.length - 1) return;
-    const rect = graph.getBoundingClientRect(), k = drag.handle * 2;
-    if (!rect.width || !rect.height) return;
-    const px = ((e.clientX - rect.left) / rect.width * graphW - pad) / (graphW - 2 * pad);
-    const py = 2 - ((e.clientY - rect.top) / rect.height * graphH - pad) * 4 / (graphH - 2 * pad);
+    const matrix = graph.getScreenCTM(), k = drag.handle * 2;
+    if (!matrix) return;
+    const local = new DOMPoint(e.clientX, e.clientY).matrixTransform(matrix.inverse());
+    const px = (local.x - pad) / (graphW - 2 * pad);
+    const py = 2 - (local.y - pad) * 4 / (graphH - 2 * pad);
     if (!Number.isFinite(px) || !Number.isFinite(py)) return;
     keys[selected].ease[k] = Math.round(clamp(px, 0, 1) * 100) / 100;
     keys[selected].ease[k + 1] = Math.round(clamp(py, -2, 2) * 100) / 100;
     draw();
   });
   graph.addEventListener("lostpointercapture", () => { drag = null; });
+  if (client.enabled && root.body.classList.contains("studio") && view.location.protocol === "http:" && view.location.hostname === "127.0.0.1") {
+    heading.textContent = "镜头运镜 · 本地工程";
+    scope.textContent = "载入当前镜头后编辑；仅保存运镜会写入工程。帧率仅用于预览。";
+    const row = el(panel, "fieldset");
+    row.className = "motion-io";
+    control.before(row);
+    el(row, "legend", "本地工程");
+    const target = el(el(row, "label", "当前镜头"), "select");
+    target.dataset.motion = "shot";
+    const cards = Array.from(root.querySelectorAll<HTMLElement>("[data-shot-card]"));
+    for (const card of cards) {
+      const sid = card.dataset.shotCard ?? "";
+      el(target, "option", sid).value = sid;
+    }
+    const reload = el(row, "button", "载入镜头");
+    const save = el(row, "button", "保存运镜");
+    reload.type = save.type = "button";
+    reload.dataset.motion = "load";
+    save.dataset.motion = "save";
+    const notice = el(row, "output");
+    notice.setAttribute("role", "status");
+    notice.dataset.motion = "status";
+    let generation = 0;
+    let revision = "";
+    const current = () => cards.find((card) => card.classList.contains("selected")) ?? cards[0];
+    const detach = () => {
+      pause();
+      drag = null;
+      generation++;
+      revision = "";
+      target.value = current()?.dataset.shotCard ?? "";
+      save.disabled = control.disabled = true;
+      reload.disabled = !target.value;
+      notice.value = "请先载入镜头";
+    };
+    target.addEventListener("change", (e) => {
+      if (!e.isTrusted) return;
+      cards.forEach((card) => card.classList.toggle("selected", card.dataset.shotCard === target.value));
+      detach();
+    });
+    for (const jump of root.querySelectorAll("[data-jump]")) {
+      jump.addEventListener("click", () => {
+        if (current()?.dataset.shotCard !== target.value) detach();
+      });
+    }
+    const transfer = async (e: Event, write: boolean) => {
+      const sid = target.value;
+      if (!e.isTrusted || !panel.open || !panel.isConnected || reload.disabled || !root.body.classList.contains("studio") || sid !== current()?.dataset.shotCard) return;
+      if (write && (!revision || save.disabled)) return;
+      if (isBusy()) {
+        notice.value = "请等待当前任务结束";
+        return;
+      }
+      const ticket = generation;
+      const data = write ? { shot_id: sid, revision, keys, focal_mm: focal, preview_fps: fps } : { shot_id: sid };
+      pause();
+      drag = null;
+      reload.disabled = save.disabled = control.disabled = true;
+      notice.value = write ? "正在保存" : "正在载入";
+      try {
+        const reply = await client.motion(data, write) as MotionState;
+        if (ticket !== generation) return;
+        if (reply.saved !== write || reply.shot_id !== sid || !/^[0-9a-f]{64}$/.test(reply.revision) || !Array.isArray(reply.keys) || reply.keys.length !== 3) throw new Error("motion_receipt");
+        keys = reply.keys;
+        focal = reply.focal_mm;
+        fps = reply.preview_fps;
+        selected = ordinal = 0;
+        rate.value = String(fps);
+        lens.value = String(focal);
+        which.value = "0";
+        draw();
+        revision = reply.revision;
+        reload.disabled = save.disabled = control.disabled = false;
+        notice.value = sid + (write ? " · 上次写入成功" : " · 已载入");
+      } catch {
+        if (ticket !== generation) return;
+        revision = "";
+        reload.disabled = false;
+        notice.value = "工程已变化或连接失败，请重新载入";
+      }
+    };
+    reload.addEventListener("click", (e) => void transfer(e, false));
+    save.addEventListener("click", (e) => void transfer(e, true));
+    detach();
+  }
   draw();
 }

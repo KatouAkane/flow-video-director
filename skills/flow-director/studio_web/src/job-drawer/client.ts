@@ -10,13 +10,13 @@ export function createStudioClient(root: Document, allowStudio: boolean) {
   const token = root.querySelector<HTMLMetaElement>('meta[name="flow-token"]')?.content ?? "";
   const enabled = Boolean(allowStudio && token && /^https?:$/.test(view?.location.protocol ?? ""));
 
-  async function request(route: string, data?: object, strictLocal = false): Promise<Response> {
+  async function request(route: string, data?: object, strictLocal = false, writeMotion = false): Promise<Response> {
     if (!enabled || !view) throw new Error("离线导演板不连接 Studio");
     const headers: Record<string, string> = { "X-Flow-Token": token };
     const options: RequestInit = { headers };
     if (strictLocal) Object.assign(options, { mode: "same-origin", redirect: "error", cache: "no-store" });
     if (data) {
-      options.method = "POST";
+      options.method = writeMotion ? "PATCH" : "POST";
       headers["Content-Type"] = "application/json";
       options.body = JSON.stringify(data);
     }
@@ -72,6 +72,7 @@ export function createStudioClient(root: Document, allowStudio: boolean) {
     cloudStatus: () => json<CloudStatus>("colab"),
     cloudAction: (data: Exclude<CloudRequest, { action: "export-bundle" }>) => json<CloudStatus>("colab", data),
     exportCloudBundle: () => json<{ notebook: string }>("colab", { action: "export-bundle" }),
+    motion: async (data: object, write: boolean): Promise<unknown> => (await request("scene-motion", data, true, write)).json(),
     localExports: {
       f1Preview: (shotIds: string[]) => localJson("f1/manual", { op: "preview", purpose: "manual_ingredients", shot_ids: shotIds }),
       f1Confirm: (intent: string, revision: string, challenge?: string) => localJson("f1/manual",

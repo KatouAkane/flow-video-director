@@ -29,7 +29,6 @@ export function mountBoard(root: Document = document): void {
   const show = (target: "img" | "video" | "pre", title: string) => showMediaModal(modal, target, title);
 
   bindTimeline(root, cards, prefs);
-  bindSceneDraft(root);
   const copy = bindCopy(root, flash);
   bindModalControls(root, modal, show);
   let refreshId = 0;
@@ -37,9 +36,9 @@ export function mountBoard(root: Document = document): void {
   const inspector = bindInspector({ root, cards, modal, prefs, isStudio: client.enabled,
     isBusy: jobs.isBusy, run: jobs.run, loadMedia: client.loadMedia, copy, flash, show, refresh });
   mounted.add(root);
+  if (client.enabled) root.body.classList.add("studio");
+  bindSceneDraft(root, client, jobs.isBusy);
   if (!client.enabled) return;
-
-  root.body.classList.add("studio");
   jobs.bindCloud();
   void refresh();
   view.addEventListener("focus", () => { void refresh(); });

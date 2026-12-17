@@ -1,4 +1,4 @@
-/* flow-board-v1 source=a86550c0d66ac2a3ba6f57a7aa7c3dea59863129ded2702db407aa584e125b5b payload=1c8052beefce05a21db6810f0c3c05deff7a30cb2a28c444435e7625de0d80cb */
+/* flow-board-v1 source=cc0f7b552bdca47a7456103c6ee4b0748dad6b2805d309009cdfbd631da3449c payload=9fa4b5a7e8e96705713719b5fde000de531cf088a1cf340b8b42f610e7172c88 */
 "use strict";
 "use strict";
 (() => {
@@ -550,13 +550,13 @@
     const view = root.defaultView;
     const token = root.querySelector('meta[name="flow-token"]')?.content ?? "";
     const enabled = Boolean(allowStudio && token && /^https?:$/.test(view?.location.protocol ?? ""));
-    async function request(route, data, strictLocal = false) {
+    async function request(route, data, strictLocal = false, writeMotion = false) {
       if (!enabled || !view) throw new Error("离线导演板不连接 Studio");
       const headers = { "X-Flow-Token": token };
       const options = { headers };
       if (strictLocal) Object.assign(options, { mode: "same-origin", redirect: "error", cache: "no-store" });
       if (data) {
-        options.method = "POST";
+        options.method = writeMotion ? "PATCH" : "POST";
         headers["Content-Type"] = "application/json";
         options.body = JSON.stringify(data);
       }
@@ -605,6 +605,7 @@
       cloudStatus: () => json("colab"),
       cloudAction: (data) => json("colab", data),
       exportCloudBundle: () => json("colab", { action: "export-bundle" }),
+      motion: async (data, write) => (await request("scene-motion", data, true, write)).json(),
       localExports: {
         f1Preview: (shotIds) => localJson("f1/manual", { op: "preview", purpose: "manual_ingredients", shot_ids: shotIds }),
         f1Confirm: (intent, revision, challenge) => localJson(
@@ -1036,10 +1037,10 @@
   var graphW = 320;
   var graphH = 112;
   var pad = 10;
-  var initial = () => [
+  var initial = (duration = endMs) => [
     { ms: 0, pose: [0, 0, 36], ease: [1, 0, 1, 0] },
-    { ms: 2400, pose: [8, 0, 36], ease: [0.25, 0.1, 0.25, 1] },
-    { ms: endMs, pose: [12, 2, 24], ease: [0, 0, 1, 1] }
+    { ms: Math.floor(duration * 4 / 5), pose: [8, 0, 36], ease: [0.25, 0.1, 0.25, 1] },
+    { ms: duration, pose: [12, 2, 24], ease: [0, 0, 1, 1] }
   ];
   var clamp2 = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
   var axis = (a, b, u) => {
@@ -1065,7 +1066,7 @@
     const mix = (k) => a.pose[k] + (b.pose[k] - a.pose[k]) * ratio;
     return { pose: [mix(0), mix(1), clamp2(mix(2), 2, 100)], ratio };
   }
-  function bindSceneDraft(root) {
+  function bindSceneDraft(root, client, isBusy) {
     const anchor = root.querySelector(".panel.reel"), activeView = root.defaultView;
     const boardIconNamespace = root.querySelector(".brand > svg.icon")?.namespaceURI;
     if (!anchor || !activeView || !boardIconNamespace || root.getElementById("flow-scene-draft")) return;
@@ -1086,8 +1087,8 @@
     panel.id = "flow-scene-draft";
     panel.className = "panel";
     anchor.after(panel);
-    el(panel, "summary", "运镜草稿 · 仅预览/不保存");
-    el(panel, "p", "仅用内置几何示例。调整不会保存、导出或改变分镜。");
+    const heading = el(panel, "summary", "运镜草稿 · 仅预览/不保存");
+    const scope = el(panel, "p", "仅用内置几何示例。调整不会保存、导出或改变分镜。");
     const control = el(panel, "fieldset");
     el(control, "legend", "镜头与关键帧");
     const menu = (text, name, options) => {
@@ -1135,6 +1136,7 @@
       "aria-label": "Cubic Bézier 曲线和两个可拖动手柄"
     });
     graph.dataset.role = "curve";
+    graph.setAttribute("preserveAspectRatio", "xMidYMid meet");
     graph.style.touchAction = "none";
     const trace = svg(graph, "path", { fill: "none", stroke: "var(--text)", "stroke-width": "2" });
     const grab = [svg(graph, "circle", { r: "8", fill: "var(--text)" }), svg(graph, "circle", { r: "8", fill: "var(--text)" })];
@@ -1157,13 +1159,14 @@
     let keys = initial(), selected = 0, ordinal = 0, fps = 60, focal = 35;
     let animation = null;
     let drag = null;
-    const allowed = () => Math.ceil(endMs * fps / 1e3) - 1;
+    const allowed = () => Math.ceil(keys[2].ms * fps / 1e3) - 1;
     const xPixel = (v) => pad + v * (graphW - 2 * pad);
     const yPixel = (v) => pad + (2 - v) * (graphH - 2 * pad) / 4;
     function draw() {
       const at = keys[selected];
       const out = sample(keys, ordinal, fps), [x, y, z] = out.pose;
       const [x1, y1, x2, y2] = at.ease;
+      time.max = String(keys[2].ms);
       time.value = String(at.ms);
       time.disabled = selected !== 1;
       poseInputs.forEach((input, k) => input.value = String(at.pose[k]));
@@ -1248,7 +1251,7 @@
       if (!e.isTrusted) return;
       pause();
       drag = null;
-      keys = initial();
+      keys = initial(keys[2].ms);
       selected = ordinal = 0;
       fps = 60;
       focal = 35;
@@ -1285,17 +1288,18 @@
       }
     });
     grab.forEach((handle, k) => handle.addEventListener("pointerdown", (e) => {
-      if (!e.isTrusted || e.button !== 0 || selected === keys.length - 1) return;
+      if (!e.isTrusted || control.disabled || e.button !== 0 || selected === keys.length - 1) return;
       pause();
       graph.setPointerCapture(e.pointerId);
       drag = { pointer: e.pointerId, handle: k };
     }));
     graph.addEventListener("pointermove", (e) => {
       if (!e.isTrusted || drag?.pointer !== e.pointerId || selected === keys.length - 1) return;
-      const rect = graph.getBoundingClientRect(), k = drag.handle * 2;
-      if (!rect.width || !rect.height) return;
-      const px = ((e.clientX - rect.left) / rect.width * graphW - pad) / (graphW - 2 * pad);
-      const py = 2 - ((e.clientY - rect.top) / rect.height * graphH - pad) * 4 / (graphH - 2 * pad);
+      const matrix = graph.getScreenCTM(), k = drag.handle * 2;
+      if (!matrix) return;
+      const local = new DOMPoint(e.clientX, e.clientY).matrixTransform(matrix.inverse());
+      const px = (local.x - pad) / (graphW - 2 * pad);
+      const py = 2 - (local.y - pad) * 4 / (graphH - 2 * pad);
       if (!Number.isFinite(px) || !Number.isFinite(py)) return;
       keys[selected].ease[k] = Math.round(clamp2(px, 0, 1) * 100) / 100;
       keys[selected].ease[k + 1] = Math.round(clamp2(py, -2, 2) * 100) / 100;
@@ -1304,6 +1308,91 @@
     graph.addEventListener("lostpointercapture", () => {
       drag = null;
     });
+    if (client.enabled && root.body.classList.contains("studio") && view.location.protocol === "http:" && view.location.hostname === "127.0.0.1") {
+      heading.textContent = "镜头运镜 · 本地工程";
+      scope.textContent = "载入当前镜头后编辑；仅保存运镜会写入工程。帧率仅用于预览。";
+      const row = el(panel, "fieldset");
+      row.className = "motion-io";
+      control.before(row);
+      el(row, "legend", "本地工程");
+      const target = el(el(row, "label", "当前镜头"), "select");
+      target.dataset.motion = "shot";
+      const cards = Array.from(root.querySelectorAll("[data-shot-card]"));
+      for (const card of cards) {
+        const sid = card.dataset.shotCard ?? "";
+        el(target, "option", sid).value = sid;
+      }
+      const reload = el(row, "button", "载入镜头");
+      const save = el(row, "button", "保存运镜");
+      reload.type = save.type = "button";
+      reload.dataset.motion = "load";
+      save.dataset.motion = "save";
+      const notice = el(row, "output");
+      notice.setAttribute("role", "status");
+      notice.dataset.motion = "status";
+      let generation = 0;
+      let revision = "";
+      const current = () => cards.find((card) => card.classList.contains("selected")) ?? cards[0];
+      const detach = () => {
+        pause();
+        drag = null;
+        generation++;
+        revision = "";
+        target.value = current()?.dataset.shotCard ?? "";
+        save.disabled = control.disabled = true;
+        reload.disabled = !target.value;
+        notice.value = "请先载入镜头";
+      };
+      target.addEventListener("change", (e) => {
+        if (!e.isTrusted) return;
+        cards.forEach((card) => card.classList.toggle("selected", card.dataset.shotCard === target.value));
+        detach();
+      });
+      for (const jump of root.querySelectorAll("[data-jump]")) {
+        jump.addEventListener("click", () => {
+          if (current()?.dataset.shotCard !== target.value) detach();
+        });
+      }
+      const transfer = async (e, write) => {
+        const sid = target.value;
+        if (!e.isTrusted || !panel.open || !panel.isConnected || reload.disabled || !root.body.classList.contains("studio") || sid !== current()?.dataset.shotCard) return;
+        if (write && (!revision || save.disabled)) return;
+        if (isBusy()) {
+          notice.value = "请等待当前任务结束";
+          return;
+        }
+        const ticket = generation;
+        const data = write ? { shot_id: sid, revision, keys, focal_mm: focal, preview_fps: fps } : { shot_id: sid };
+        pause();
+        drag = null;
+        reload.disabled = save.disabled = control.disabled = true;
+        notice.value = write ? "正在保存" : "正在载入";
+        try {
+          const reply = await client.motion(data, write);
+          if (ticket !== generation) return;
+          if (reply.saved !== write || reply.shot_id !== sid || !/^[0-9a-f]{64}$/.test(reply.revision) || !Array.isArray(reply.keys) || reply.keys.length !== 3) throw new Error("motion_receipt");
+          keys = reply.keys;
+          focal = reply.focal_mm;
+          fps = reply.preview_fps;
+          selected = ordinal = 0;
+          rate.value = String(fps);
+          lens.value = String(focal);
+          which.value = "0";
+          draw();
+          revision = reply.revision;
+          reload.disabled = save.disabled = control.disabled = false;
+          notice.value = sid + (write ? " · 上次写入成功" : " · 已载入");
+        } catch {
+          if (ticket !== generation) return;
+          revision = "";
+          reload.disabled = false;
+          notice.value = "工程已变化或连接失败，请重新载入";
+        }
+      };
+      reload.addEventListener("click", (e) => void transfer(e, false));
+      save.addEventListener("click", (e) => void transfer(e, true));
+      detach();
+    }
     draw();
   }
 
@@ -1404,7 +1493,6 @@
     const client = createStudioClient(root, boot.studio);
     const show = (target, title) => showMediaModal(modal, target, title);
     bindTimeline(root, cards, prefs);
-    bindSceneDraft(root);
     const copy = bindCopy(root, flash);
     bindModalControls(root, modal, show);
     let refreshId = 0;
@@ -1424,8 +1512,9 @@
       refresh
     });
     mounted.add(root);
+    if (client.enabled) root.body.classList.add("studio");
+    bindSceneDraft(root, client, jobs.isBusy);
     if (!client.enabled) return;
-    root.body.classList.add("studio");
     jobs.bindCloud();
     void refresh();
     view.addEventListener("focus", () => {

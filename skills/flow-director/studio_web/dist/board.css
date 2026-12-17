@@ -1,4 +1,4 @@
-/* flow-board-v1 source=a86550c0d66ac2a3ba6f57a7aa7c3dea59863129ded2702db407aa584e125b5b payload=bd12f182643d7f013c3ece84dc51e336f65140da669f576bd11e89827fd29103 */
+/* flow-board-v1 source=cc0f7b552bdca47a7456103c6ee4b0748dad6b2805d309009cdfbd631da3449c payload=de26c0d21a9719cf2629ce3d1aa932292052094c81bed91620c08cec0a2d1fb4 */
 :root {
  color-scheme:dark; --bg:#09090B; --panel:#111215; --slot:#060709; --glass:rgba(20,22,27,.86);
  --line:rgba(255,255,255,.08); --edge:inset 0 1px 0 rgba(255,255,255,.06);
@@ -192,6 +192,9 @@ input[type=checkbox]:checked+.icon{visibility:visible;color:var(--ink)}
 #flow-scene-draft output{font:600 12px var(--mono);color:var(--cyan)}
 #flow-scene-draft svg[data-role=curve],#flow-scene-draft svg[data-role=planes]{display:block;width:min(100%,520px);height:auto;background:var(--slot);border:1px solid var(--line);border-radius:6px;margin-top:8px}
 #flow-scene-draft circle[data-handle]{cursor:grab}
+body.studio #flow-scene-draft .motion-io{min-width:0}
+body.studio #flow-scene-draft .motion-io select{max-width:min(52vw,240px)}
+body.studio #flow-scene-draft .motion-io output{overflow-wrap:anywhere;color:var(--text)}
 .qa{margin-top:10px;font-size:12px;color:var(--sub)}
 .qa svg{width:100%;height:52px;display:block;background:var(--slot)}
 .qa rect{fill:var(--good);opacity:.14}

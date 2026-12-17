@@ -15,6 +15,7 @@ from PIL import Image
 
 from . import audio_sync, clean_patch, fast_assembler, frame_qa, narrative_lock, pack_renderer, quote_gate
 from .director_board import board_page
+from .scene_motion import handle_motion
 from .colab_bridge import ColabLoopbackBridge
 from . import camera_rig_3d, colab_burst, stage1
 from .f1_flow_ingredients_pack import ManualIngredientsPack
@@ -514,8 +515,9 @@ class StudioHandler(BaseHTTPRequestHandler):
 
     def log_request(self, code="-", size="-"):
         # Never echo PV query content, cookies, review IDs, or payloads into the access log.
-        if getattr(self, "path", "").partition("?")[0] == "/api/pv":
-            self.log_message('"local /api/pv" %s %s', str(code), str(size))
+        route = getattr(self, "path", "").partition("?")[0]
+        if route in ("/api/pv", "/api/scene-motion"):
+            self.log_message('"local %s" %s %s', route, str(code), str(size))
         else:
             super().log_request(code, size)
 
@@ -591,7 +593,7 @@ class StudioHandler(BaseHTTPRequestHandler):
 
     def handle_request(self):
         # A refused PV request closes without draining an unverified body.
-        self._body_consumed = self.path.partition("?")[0] == "/api/pv"
+        self._body_consumed = self.path.partition("?")[0] in ("/api/pv", "/api/scene-motion")
         studio = self.server.studio
         host = f"127.0.0.1:{self.server.server_port}"
         if self.headers.get("Host") != host or self.headers.get("Origin", "http://" + host) != "http://" + host:
@@ -608,6 +610,8 @@ class StudioHandler(BaseHTTPRequestHandler):
             return
         if not secrets.compare_digest(self.headers.get("X-Flow-Token", "").encode(), studio.token.encode()):
             return self.send_json({"error": "Invalid X-Flow-Token"}, 403)
+        if self.command == "PATCH" or (self.command == "POST" and url.path == "/api/scene-motion"):
+            return handle_motion(self, studio, host)
         if self.command == "POST" and url.path == "/api/f1/manual":
             return self.handle_f1_manual(studio, host, url)
         if self.command == "POST" and url.path == "/api/pv":
@@ -679,6 +683,7 @@ class StudioHandler(BaseHTTPRequestHandler):
             self.send_json({"error": str(exc)}, 500)
 
     do_POST = do_GET
+    do_PATCH = do_GET
 
 
 class StudioServer(ThreadingHTTPServer):
