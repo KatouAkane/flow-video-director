@@ -36,6 +36,8 @@ def parser():
         p.add_argument("--plan", required=True)
         if name in ("validate", "board", "export-draft"):
             p.add_argument("--out", required=name != "validate")
+        if name == "board":
+            p.add_argument("--universe", help="读取工程内的 24fps 整集 JSON；- 从标准输入读取")
         if name == "export-draft":
             p.add_argument("--clips", required=True, help="JSON array with shot_id and path")
     p = commands.add_parser("rig-preview", help="本机线框预演")
@@ -100,6 +102,7 @@ def parser():
     p.add_argument("--min-loop-sec", type=float, default=1.5)
     p.add_argument("--out", required=True)
     p = commands.add_parser("serve", help="启动回环地址导演台")
+    p.add_argument("--universe", help="读取工程内的 24fps 整集 JSON；- 从标准输入读取")
     p.add_argument("--plan", required=True)
     p.add_argument("--project-dir", required=True)
     p.add_argument("--port", type=int, default=8788)
@@ -274,13 +277,19 @@ def main(argv=None):
                 qa_frames_report=read_json(args.qa_frames_report) if args.qa_frames_report else None)
         elif action == "quote":
             result = quote_gate.estimate_quote(plan)
-        elif action == "board":
-            result = quote_gate.render_director_board_html(plan, quote_gate.estimate_quote(plan), args.out,
-                                                          plan_path=args.plan)
-        elif action == "serve":
-            from .studio_server import serve
-            serve(args.plan, args.project_dir, args.port)
-            return 0
+        elif action in ("board", "serve"):
+            universe = None
+            if args.universe:
+                from .universe_board import load_universe_cli
+                project = args.project_dir if action == "serve" else Path(args.plan).absolute().parent
+                universe = load_universe_cli(args.universe, project)
+            if action == "board":
+                result = quote_gate.render_director_board_html(plan, quote_gate.estimate_quote(plan), args.out,
+                                                              plan_path=args.plan, universe=universe)
+            else:
+                from .studio_server import serve
+                serve(args.plan, args.project_dir, args.port, universe=universe)
+                return 0
         elif action == "render-pv":
             from .pv_local_cli import run_local_preview
             result = run_local_preview(args.project_dir, args.pv_plan, review=args.review,

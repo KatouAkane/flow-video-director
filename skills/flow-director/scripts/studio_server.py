@@ -36,7 +36,7 @@ def load(path):
 
 
 class Studio:
-    def __init__(self, plan_path, project_dir, *, f1_source=None, pv_board_plan_id=None):
+    def __init__(self, plan_path, project_dir, *, f1_source=None, pv_board_plan_id=None, universe=None):
         self.root = quote_gate.output_path(project_dir)
         self.source = self.path(Path(plan_path).absolute())
         if self.source.suffix.lower() != ".json":
@@ -46,6 +46,7 @@ class Studio:
         self.job_guard = threading.Lock()
         self.jobs = {}
         self.plan = self.read_plan()
+        self.universe = universe
         self.bridge = None
         self.cloud_lock = threading.Lock()
         self.closed = False
@@ -188,7 +189,8 @@ class Studio:
             if ref := shot.get("clean_base_image") or shot.get("start_ref_image"):
                 fast_assembler.readonly_input(self.root, ref, [ref], require_external=False)
         return board_page(self.plan, quote_gate.estimate_quote(self.plan), self.source, self.root, self.token,
-                          f1_ui=self.f1_manual is not None, pv_board_plan_id=self.pv_board_plan_id)
+                          f1_ui=self.f1_manual is not None, pv_board_plan_id=self.pv_board_plan_id,
+                          universe=self.universe)
 
     def shot(self, sid):
         for shot in self.plan["shots"]:
@@ -695,18 +697,19 @@ class StudioServer(ThreadingHTTPServer):
                 self.studio.disconnect()
 
 
-def create_server(plan_path, project_dir, port=8788, *, f1_source=None, pv_board_plan_id=None):
+def create_server(plan_path, project_dir, port=8788, *, f1_source=None, pv_board_plan_id=None, universe=None):
     if not 0 <= port <= 65535:
         raise ValueError("Invalid port")
-    studio = (Studio(plan_path, project_dir) if f1_source is None and pv_board_plan_id is None else
-              Studio(plan_path, project_dir, f1_source=f1_source, pv_board_plan_id=pv_board_plan_id))
+    studio = (Studio(plan_path, project_dir)
+              if f1_source is None and pv_board_plan_id is None and universe is None else
+              Studio(plan_path, project_dir, f1_source=f1_source, pv_board_plan_id=pv_board_plan_id, universe=universe))
     server = StudioServer(("127.0.0.1", port), StudioHandler)
     server.studio = studio
     return server
 
 
-def serve(plan_path, project_dir, port=8788):
-    with create_server(plan_path, project_dir, port) as server:
+def serve(plan_path, project_dir, port=8788, *, universe=None):
+    with create_server(plan_path, project_dir, port, universe=universe) as server:
         print(f"Flow Studio · http://127.0.0.1:{server.server_port}/", flush=True)
         try:
             server.serve_forever()

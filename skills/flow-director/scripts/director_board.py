@@ -6,6 +6,7 @@ from string import Template
 
 if __package__:
     from .director_board_state import build_board_state, serialize_board_state
+    from .universe_board import render_universe_panel
     from .director_board_templates import card, continuity, esc, icon, ledger, monitor, post_tools, preview_jpeg, timeline
 else:
     from director_board_state import build_board_state, serialize_board_state
@@ -73,12 +74,18 @@ def pipeline(plan, plan_path, project_dir):
             f"# {cli} serve {args}")
 
 
-def board_page(plan, quote, plan_path, project_dir, token="", *, f1_ui=False, pv_board_plan_id=None):
+def board_page(plan, quote, plan_path, project_dir, token="", *, f1_ui=False, pv_board_plan_id=None, universe=None):
     studio = bool(token)
     # Validate before inspecting any reference image or assembling output.
     state = build_board_state(plan, quote, studio=studio)
     css = _trusted_asset("board.css", "</style")
     js = _trusted_asset("board.js", "</script")
+    universe_panel = ""
+    if universe is not None:
+        if not __package__:
+            raise ValueError("Episode UI requires the Flow package entrypoint")
+        universe_panel, extra_styles = render_universe_panel(universe)
+        css += extra_styles
     shots = plan["shots"]
     target_res = state["project"]["targetResolution"]
     res_label = state["project"]["resolutionLabel"]
@@ -108,7 +115,7 @@ def board_page(plan, quote, plan_path, project_dir, token="", *, f1_ui=False, pv
         local_exports = '<section id="flow-local-exports" class="panel" aria-label="本地交付" hidden' + attrs + '></section>'
 
     markup = dict(
-        local_exports=local_exports,
+        local_exports=local_exports, universe_panel=universe_panel,
         token=esc(token), title=title, project_id=esc(plan["project_id"]), high=str(int(high)),
         provider=esc(plan["provider"]), approved_class="ok" if approved else "",
         status=status, shot_count=str(len(shots)), port=str(port), shot_count_padded=f"{len(shots):02}",

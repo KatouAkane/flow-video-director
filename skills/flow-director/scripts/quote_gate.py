@@ -539,7 +539,7 @@ def resolve_bunko_visual_dna(visual_dna_path, character_id=None, *, reference_re
     return dict(character_id=character_id, locked_ref_image=str(image), palette_hex=palette)
 
 
-def render_director_board_html(plan, quote, out_path, *, plan_path=None):
+def render_director_board_html(plan, quote, out_path, *, plan_path=None, universe=None):
     if __package__:
         from .director_board import board_page
     else:
@@ -547,4 +547,4 @@ def render_director_board_html(plan, quote, out_path, *, plan_path=None):
 
     dest = output_path(out_path)
     source = Path(plan_path).resolve() if plan_path else dest.parent / "video_project.json"
-    return atomic_write_text(dest, board_page(plan, quote, source, dest.parent))
+    return atomic_write_text(dest, board_page(plan, quote, source, dest.parent, universe=universe))
