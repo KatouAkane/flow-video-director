@@ -193,7 +193,24 @@ jobs:
                   if isinstance(code, str) and re.fullmatch(r"(?:g18|anime)_[a-z0-9_]{1,90}", code):
                       print("native_code=" + code)
           PY
-      - name: Publish verified synthetic media and receipt only
+      - name: Verify four live work refs before publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+          verify_tip() {
+            local repo="$1" ref="$2" expected="$3" actual
+            actual="$(timeout 30s git ls-remote --exit-code --refs "https://github.com/KatouAkane/$repo" "$ref")"
+            if [[ "$actual" != "$(printf '%s\t%s' "$expected" "$ref")" ]]; then
+              echo "G18 source no longer matches the witnessed work ref: $repo" >&2
+              exit 1
+            fi
+          }
+          verify_tip bunko-illustrator-dot refs/heads/dot/g14-wave-plus-cel "$G18_BUNKO_SHA"
+          verify_tip comfy-scratch-studio-dot refs/heads/dot/g15-wave-plus-psd "$G18_COMFY_SHA"
+          verify_tip muse-wish-studio-dot refs/heads/dot/g16-wave-plus-audio "$G18_MUSE_SHA"
+          verify_tip flow-video-director-dot refs/heads/dot/g17-wave-plus-flow "$G18_FLOW_SHA"
+      - name: Publish closed verified synthetic replay package
         uses: actions/upload-artifact@v4
         with:
           name: g18-cut001-${{ github.sha }}-${{ github.run_id }}-a${{ github.run_attempt }}
@@ -201,8 +218,7 @@ jobs:
           retention-days: 7
           path: |
             ${{ steps.canonical.outputs.result }}/g18_driver_evidence.json
-            ${{ steps.canonical.outputs.result }}/inputs/g18_input_receipt.json
-            ${{ steps.canonical.outputs.result }}/inputs/muse/D/mixed_master.wav
+            ${{ steps.canonical.outputs.result }}/inputs/
             ${{ steps.canonical.outputs.result }}/rendered/cut_001_clubroom_sunset.mp4
             ${{ steps.canonical.outputs.result }}/rendered/dialogue.ass
             ${{ steps.canonical.outputs.result }}/rendered/dialogue.vtt

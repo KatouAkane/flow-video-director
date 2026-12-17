@@ -1,14 +1,18 @@
 """Small synthetic unit witnesses. Never runs real producers, a renderer or Git."""
 from io import BytesIO
+import os
 from pathlib import Path
 import sys
 import tempfile
 import unittest
 import wave
 
+import numpy as np
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from prepare_g18_cut import (AAC_RATE, CUT, EXPECTED, FRAMES, NATIVE_STAGE, RATE, SAMPLES, SEATS, Fault,
-                             capture_set, digest, expected_pin_file, obj, receipt, strict_pcm,
+                             aligned_audio_metrics, bounded_capture, capture_set, digest, expected_pin_file,
+                             obj, receipt, strict_pcm,
                              validate_probe, verify_result, wire)
 
 
@@ -57,9 +61,13 @@ class CanonicalGlue(unittest.TestCase):
             self.assertEqual(fetch["upstream"]["flow"]["branch"], "dot/g17-wave-plus-flow")
             self.assertNotIn("g18_input_receipt.json", fetch["files"])
             self.assertEqual(got["bunko/iris.csrecipe.json"], digest((root/"bunko/iris.csrecipe.json").read_bytes()))
+            (root/"g18_input_receipt.json").write_bytes(wire(fetch))
+            self.assertEqual(capture_set(root, has_receipt=True), got)
+            with self.assertRaisesRegex(Fault, "capture-seat-set"):
+                capture_set(root)
             (root/"bunko/extra.txt").write_bytes(b"Unit only")
             with self.assertRaisesRegex(Fault, "unexpected-capture-file"):
-                capture_set(root)
+                capture_set(root, has_receipt=True)
         with self.assertRaisesRegex(Fault, "receipt-closed-set"):
             receipt(pins, {**got,"unapproved":"a"*64}, synthetic_exits())
         with self.assertRaisesRegex(Fault, "missing-native-success"):
@@ -89,6 +97,35 @@ class CanonicalGlue(unittest.TestCase):
         fixture["frames"][FRAMES+11]["pts"] += 1
         with self.assertRaisesRegex(Fault,"mux-sound-pts"):
             validate_probe(fixture)
+
+    @unittest.skipUnless(sys.platform == "linux", "POSIX runner only")
+    def test_capture_enforces_caps_in_both_lanes_and_deadline(self):
+        with tempfile.TemporaryDirectory() as directory:
+            def run(code, max_out=4, max_err=3, seconds=5):
+                return bounded_capture([sys.executable, "-B", "-c", code], directory,
+                                       {"PATH":os.environ["PATH"]}, seconds, max_out, max_err)
+            self.assertEqual(run("import os; os.write(1,b'abcd'); os.write(2,b'xyz')"),
+                             (0,b"abcd",b"xyz"))
+            with self.assertRaisesRegex(Fault,"stage-stdout-output-limit"):
+                run("import os,time; os.write(1,b'abcde'); time.sleep(10)")
+            with self.assertRaisesRegex(Fault,"stage-stderr-output-limit"):
+                run("import os,time; os.write(2,b'xyzw'); time.sleep(10)")
+            with self.assertRaisesRegex(Fault,"stage-timeout"):
+                run("import time; time.sleep(5)", seconds=.15)
+
+    def test_aligned_audio_detects_local_dropout_gain_and_missing_tail(self):
+        t = np.arange(SAMPLES*AAC_RATE//RATE) / AAC_RATE
+        wave_samples = np.column_stack((.25*np.sin(2*np.pi*440*t), .2*np.sin(2*np.pi*550*t))).astype("<f4")
+        ref = wave_samples.tobytes()
+        self.assertEqual(aligned_audio_metrics(ref, ref + bytes(512*8))["aac_common_clock_frames"], len(t))
+        dropout = wave_samples.copy()
+        dropout[48000:48960] = 0
+        with self.assertRaisesRegex(Fault,"decoded-audio-local-correlation"):
+            aligned_audio_metrics(ref, dropout.tobytes())
+        with self.assertRaisesRegex(Fault,"decoded-audio-local-gain"):
+            aligned_audio_metrics(ref, (wave_samples*.5).tobytes())
+        with self.assertRaisesRegex(Fault,"decoded-audio-length"):
+            aligned_audio_metrics(ref, ref[:-8])
 
     def test_technical_report_cannot_claim_native_pass(self):
         receipt_sha = "2"*64

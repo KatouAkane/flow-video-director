@@ -15,10 +15,12 @@ import os
 from pathlib import Path
 import re
 import shutil
+import selectors
+import signal
 import stat
 import subprocess
 import sys
-import tempfile
+from time import monotonic
 import wave
 
 import numpy as np
@@ -130,10 +132,11 @@ def expected_pin_file(data):
     return rows
 
 
-def capture_set(root):
+def capture_set(root, *, has_receipt=False):
     require(root.resolve(strict=True) == root and root.is_dir(), "capture-root")
     observed = {}
-    require({p.name for p in root.iterdir()} == set(EXPECTED), "capture-seat-set")
+    expected_root = set(EXPECTED) | ({"g18_input_receipt.json"} if has_receipt else set())
+    require({p.name for p in root.iterdir()} == expected_root, "capture-seat-set")
     for key, names in EXPECTED.items():
         here = root / key
         allowed = set(names)
@@ -207,6 +210,54 @@ def checkout(git, parent, key, head):
     return p
 
 
+def bounded_capture(argv, cwd, env, timeout, stdout_limit, stderr_limit):
+    """Concurrent POSIX capture with a running byte and whole-process deadline."""
+    deadline = monotonic() + timeout
+    buffers = {"stdout": bytearray(), "stderr": bytearray()}
+    limits = {"stdout": stdout_limit, "stderr": stderr_limit}
+    child = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             start_new_session=True)
+    done = False
+    try:
+        with selectors.DefaultSelector() as selector:
+            selector.register(child.stdout, selectors.EVENT_READ, "stdout")
+            selector.register(child.stderr, selectors.EVENT_READ, "stderr")
+            while selector.get_map():
+                remaining = deadline - monotonic()
+                require(remaining > 0, "stage-timeout", 4)
+                ready = selector.select(remaining)
+                require(ready, "stage-timeout", 4)
+                for key, _ in ready:
+                    lane = key.data
+                    space = limits[lane] - len(buffers[lane])
+                    chunk = os.read(key.fd, min(65536, space + 1))
+                    if not chunk:
+                        selector.unregister(key.fileobj)
+                        continue
+                    require(len(chunk) <= space, f"stage-{lane}-output-limit", 4)
+                    buffers[lane].extend(chunk)
+        remaining = deadline - monotonic()
+        require(remaining > 0, "stage-timeout", 4)
+        try:
+            status = child.wait(timeout=remaining)
+        except subprocess.TimeoutExpired:
+            raise Fault("stage-timeout", 4) from None
+        done = True
+        return status, bytes(buffers["stdout"]), bytes(buffers["stderr"])
+    finally:
+        if not done:
+            # The group belongs to this new session, including children still holding a pipe.
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        child.stdout.close()
+        child.stderr.close()
+        if not done:
+            child.wait(timeout=5)
+
+
 class Runner:
     def __init__(self, work, repos):
         self.work = work
@@ -234,23 +285,12 @@ class Runner:
 
         entry = {"stage": stage, "seat": key, "exit": None, "argv": [shown(x) for x in argv]}
         self.events.append(entry)
-        with tempfile.TemporaryFile(dir=self.work/"scratch") as stdout, \
-             tempfile.TemporaryFile(dir=self.work/"scratch") as stderr:
-            try:
-                child = subprocess.run([str(x) for x in argv], cwd=self.repos[key], env=self.env,
-                                       stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
-                                       timeout=timeout, check=False)
-            except subprocess.TimeoutExpired:
-                raise Fault("stage-timeout", 4) from None
-            entry["exit"] = child.returncode
-            require(os.fstat(stdout.fileno()).st_size <= limit and os.fstat(stderr.fileno()).st_size <= RAW_LIMIT,
-                    "stage-output-limit", 4)
-            stdout.seek(0)
-            stderr.seek(0)
-            data, diagnostic = stdout.read(), stderr.read()
+        status, data, diagnostic = bounded_capture([str(x) for x in argv], self.repos[key], self.env,
+                                                   timeout, limit, RAW_LIMIT)
+        entry["exit"] = status
         entry["stdout_sha256"] = digest(data)
         entry["stderr_sha256"] = digest(diagnostic)
-        if child.returncode != 0:
+        if status != 0:
             code = diagnostic.strip()
             if re.fullmatch(rb"(?:g18|anime)_[a-z0-9_]{1,90}",code):
                 entry["native_code"] = code.decode("ascii")
@@ -529,6 +569,47 @@ def validate_probe(report):
             "audio_pts_last":a[-1], "audio_duration_ticks":duration, "aac_sample_rate_hz":AAC_RATE}
 
 
+def aligned_audio_metrics(reference, decoded):
+    expected = SAMPLES * AAC_RATE // RATE
+    require(len(reference) == expected*8 and len(decoded)%8 == 0 and
+            expected <= len(decoded)//8 <= expected+1024, "decoded-audio-length")
+    original, muxed = (np.frombuffer(x[:expected*8], dtype="<f4").reshape(-1,2).astype("float64")
+                       for x in (reference, decoded))
+    require(np.isfinite(original).all() and np.isfinite(muxed).all(), "decoded-audio-nonfinite")
+    a, b = original - original.mean(axis=0), muxed - muxed.mean(axis=0)
+    power_a, power_b = np.sum(a*a, axis=0), np.sum(b*b, axis=0)
+    require(np.all(power_a > 0) and np.all(power_b > 0), "decoded-audio-silent")
+    similarities = np.sum(a*b, axis=0) / np.sqrt(power_a*power_b)
+    require(np.all(similarities >= .99), "decoded-audio-reference-drift")
+    span, hop = 1920, 480  # 40 ms at 48 kHz, sampled every 10 ms without re-alignment.
+    window_starts = sorted(set(range(0, expected-span+1, hop)) | {expected-span})
+    min_corr, max_gain, max_quiet = 1., 0., 0.
+    for i in window_starts:
+        x, y = original[i:i+span], muxed[i:i+span]
+        rms_x, rms_y = np.sqrt(np.mean(x*x, axis=0)), np.sqrt(np.mean(y*y, axis=0))
+        active = rms_x >= .003
+        if np.any(~active):
+            quiet = float(np.max(rms_y[~active]))
+            max_quiet = max(max_quiet, quiet)
+            require(quiet <= .004, "decoded-audio-local-quiet-noise")
+        if np.any(active):
+            gains = 20*np.log10(np.maximum(rms_y[active], 1e-12)/rms_x[active])
+            xa, ya = x[:,active], y[:,active]
+            xa, ya = xa-xa.mean(axis=0), ya-ya.mean(axis=0)
+            power = np.sum(xa*xa, axis=0)*np.sum(ya*ya, axis=0)
+            require(np.all(power > 0), "decoded-audio-local-silent")
+            correlations = np.sum(xa*ya, axis=0)/np.sqrt(power)
+            min_corr = min(min_corr, float(np.min(correlations)))
+            max_gain = max(max_gain, float(np.max(np.abs(gains))))
+            require(np.all(correlations >= .97), "decoded-audio-local-correlation")
+            require(np.all(np.abs(gains) <= 1.), "decoded-audio-local-gain")
+    return {"aac_correlation_per_channel":[float(k) for k in similarities],
+            "aac_common_clock_frames":expected,"aac_decoded_frames":len(decoded)//8,
+            "aac_local_window_ms":40,"aac_local_hop_ms":10,"aac_local_windows":len(window_starts),
+            "aac_local_min_correlation":min_corr,"aac_local_max_abs_gain_db":max_gain,
+            "aac_local_max_quiet_rms":max_quiet}
+
+
 def verify_media(run, ffmpeg, ffprobe, inputs, output):
     movie = output/(CUT+".mp4")
     wav = inputs/"muse"/WAV
@@ -541,18 +622,7 @@ def verify_media(run, ffmpeg, ffprobe, inputs, output):
     decode = ("-map","0:a:0","-vn","-ac","2","-ar",str(AAC_RATE),"-f","f32le","pipe:1")
     ref,_ = run.call("resample-reference-wav","flow",ffmpeg,*route,"-f","wav","-i",wav,*decode)
     heard,_ = run.call("decode-actual-mux-aac","flow",ffmpeg,*route,"-f","mov","-i",movie,*decode)
-    expected = SAMPLES * AAC_RATE // RATE
-    require(len(ref) == expected*8 and len(heard)%8 == 0 and abs(len(heard)//8-expected) <= 1024,
-            "decoded-audio-length")
-    common = min(len(ref),len(heard))
-    a,b = (np.frombuffer(x[:common], dtype="<f4").reshape(-1,2).astype("float64") for x in (ref,heard))
-    require(np.isfinite(a).all() and np.isfinite(b).all(),"decoded-audio-nonfinite")
-    a-=a.mean(axis=0)
-    b-=b.mean(axis=0)
-    power_a,power_b = np.sum(a*a,axis=0), np.sum(b*b,axis=0)
-    require(np.all(power_a>0) and np.all(power_b>0),"decoded-audio-silent")
-    similarities = np.sum(a*b,axis=0)/np.sqrt(power_a*power_b)
-    require(np.all(similarities>=.99),"decoded-audio-reference-drift")
+    aligned = aligned_audio_metrics(ref, heard)
     _, diagnostic = run.call("measure-ebu-source-wav","flow",ffmpeg,"-hide_banner","-nostdin","-nostats",
                              "-v","info","-protocol_whitelist","file","-f","wav","-i",wav,
                              "-af","ebur128=peak=true","-f","null","-")
@@ -562,9 +632,7 @@ def verify_media(run, ffmpeg, ffprobe, inputs, output):
     require(l is not None and p is not None,"independent-ebu-report-missing")
     lufs,peak = float(l[1]),float(p[1])
     require(-15 <= lufs <= -13 and peak <= -1, "independent-ebu-failed")
-    return result | {"source_integrated_lufs_ffmpeg":lufs,"source_true_peak_dbtp_ffmpeg":peak,
-                     "aac_correlation_per_channel":[float(k) for k in similarities],
-                     "aac_common_clock_frames":len(a),"aac_decoded_frames":len(heard)//8}
+    return result | aligned | {"source_integrated_lufs_ffmpeg":lufs,"source_true_peak_dbtp_ffmpeg":peak}
 
 
 def verify_result(result, status, receipt_sha, captures):
@@ -689,6 +757,8 @@ def perform(run, tools, pins):
             and products["dialogue.vtt"] == contents["muse/"+VTT] and audio["source_wav_sha256"] == contents["muse/"+WAV],
             "render-products-not-exact")
     media = verify_media(run,tools["ffmpeg"],tools["ffprobe"],inputs,output)
+    require(raw(receipt_path,64*1024) == freeze and capture_set(inputs, has_receipt=True) == contents,
+            "replay-archive-input-drift")
     return {"schema_version":"1.0","cut_id":CUT,"synthetic_only":True,"machine_status":"measured_canonical_cut",
             "receipt_sha256":receipt_sha,"upstream":audit["upstream"],"captures":contents,"products":products,
             "flow_evidence_sha256":digest(raw(output/"g18_cut_evidence.json",128*1024)),"flow_dag":proof,
