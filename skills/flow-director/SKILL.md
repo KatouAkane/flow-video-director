@@ -29,7 +29,7 @@ description: >-
      ```
 3. **主会话 TTFT 图像缓存隔离与返修熔断**：
    - 主会话**严禁**直接 `read_file(*.png/*.jpg)` 查看深暗底验边图、12 帧接触表或去水印抽帧；
-   - 一律派发只读 `research` 子代理（**调用 `invoke_subagent` 时必须省略 `Model` 参数以继承宿主模型**）返回纯文本坐标与结论，且每道视觉门禁**最多返修 1 轮（`max_retries = 1`）**，二次不通过立即暂停交人工决策。
+   - 一律派发只读 `research` 子代理（默认指定 `Model="pro"` 或快速验边 `Model="flash"`，避免省略 `Model` 参数继承宿主 `Carbon` 3× 计费）返回纯文本坐标与结论，且每道视觉门禁**最多返修 1 轮（`max_retries = 1`）**，二次不通过立即暂停交人工决策。
 4. **硬件防爆显存与 Colab 自毁锁**：
    - 本机 RTX 5070 Laptop（8GB VRAM）执行 `realesrgan-ncnn-vulkan` 强制锁死 `-t 256 -s 4`；压片默认探测启用 `h264_nvenc` / `hevc_nvenc`（无 NVENC 自动退回 `libx264`）；
    - `<= 300` 帧且显存估算 `<= 7.2 GB` 走本机 5070；`> 300` 帧或重任务走 `colab-pack`，生成脚本顶层必须带 `try ... finally: runtime.unassign()` 且仅以 `os.path.getsize` 校验模型（零 `sha256`）。
@@ -255,7 +255,7 @@ python -B skills/flow-director/scripts/director_cli.py qa-frames `
 
 ## 六、只读 `research` 子代理审图标准提示词模板（`max_retries = 1`）
 
-> **铁律**：主会话严禁 `read_file(*.png/*.jpg)`。调用 `invoke_subagent` 时必须设为 `TypeName="research"` 且 **省略 `Model` 参数（继承宿主模型）**，单关视觉返修最多 **1 轮**，二次不通过立即暂停交人工决策。
+> **铁律**：主会话严禁 `read_file(*.png/*.jpg)`。调用 `invoke_subagent` 时必须设为 `TypeName="research"` 且显式指定 `Model="pro"`（或快速验边 `Model="flash"`，避免省略 `Model` 参数继承宿主 `Carbon` 3× 计费），单关视觉返修最多 **1 轮**，二次不通过立即暂停交人工决策。
 
 ### 模板 A｜Gate 1 深暗底抠图白边与品牌静帧复核
 ```text

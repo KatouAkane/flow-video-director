@@ -1,7 +1,7 @@
 # PROGRESS — `flow-video-director`
 
-- **当前阶段**：**`v0.3.0-g9`（`G1→G4/F0→G7/F1/F2 已验子集→G9` 云端重铸 + Windows 11 双轨终审封版 + `PolyForm-Noncommercial-1.0.0` 协议加固）**（2026-12-17）——完成 `studio_web` 全 TS 模块化导演台、开放协议桥（`stage1.py`）、F1 Flow Ingredients 手工素材包与 Gate 0 绑定、F2 本地预览 Cubic Bézier 运镜曲线草稿台（修复 `#flow-scene-draft` 输入框/滑块与 SVG 比例）、`Pack_04` 合成引擎及去个人绝对路径净化；RTX 5070 Laptop 实测 `render_pack` 真实硬件编码 `codec="h264_nvenc"`；Windows 11 `222` 项测试 + `flow:check` + 双主题三画幅浏览器视觉验收全绿。
-- **诚实未签边界**：`Pack_04` owner CLI 安全描述符落盘（`pv_project_fs.py`）显式限定 Linux（Windows 安全失败关闭）；F1 远端供应商真机联调、运镜持久化回写、全尺寸带声成片与剪映导出留待后续波次。
+- **当前阶段**：**`v0.3.0`（`G1→G12→G13` Stage 2 全面收官 + Windows 11 & RTX 5070 & 真机浏览器双轨终审封版）**（2026-12-17）——交付 Windows 原生 NTFS `FILE_ID_INFO`/`NtCreateFile` 安全句柄边界与非覆盖原子发布（`_windows_pv_fs.py`，Windows 11 真机 `5/5` 拒绝 8.3 短名/软硬链接/宽权限）、`Pack_04` 1080p60/1080p50 干声三态口型驱动 + MuseWish 单母带 AAC 合成管线（`pv_film*.py`）、在线 Studio 鉴权逐镜运镜曲线版本化持久化（`scene_motion.py`，离线 `file://` 保持纯只读）、本地防重扣费原子账本（`flow_jobs_ledger.py`，修复 Windows CPython 3.12 `os.replace` 后 `lstat`/`fstat` `st_ctime_ns` 语义差异）及人工审批门控 Seedance 提供方适配（`seedance_provider.py`）；Windows 11 `250` 项单测 + RTX 5070 `h264_nvenc` 实片 + 双主题三画幅浏览器视觉验收（对比度 `>=4.56:1`）全绿。
+- **诚实实测边界**：未发起真实付费 Seedance API 网络请求；Windows 本地账本声明为进程重启级原子替换（不宣称掉电级 NTFS 元数据持久证明）；本机若未安装 `ffprobe.exe`，`test_g12_pv_film` 编码探针按与 `G7` 一致的预检规则跳过（Ubuntu CI 已跑通全帧 `ffprobe` 解码证据）。
 - **单一硬门禁**：Windows `powershell -NoProfile -ExecutionPolicy Bypass -File .\check.ps1` + `npm.cmd run flow:check` ｜ Linux `python3 -B scripts/check_portable.py`（零 `cv2` / 零外网依赖 / 零字节码残留）
 
 ## 里程碑清单
@@ -17,3 +17,4 @@
 - [x] **`V020-W2`｜Studio 洋葱皮靶心 HUD + 非破坏后期交互台 + `pack_03_narrative_cinema` 三画幅电影动效包 + `115/115` 单测** — *Codex `GPT-6.2 Astra` 构建 + `Carbon High` 代码/浏览器双轨盲审 `PASS`*（2026-12-13）
 - [x] **`v0.2.0`（`V020-W3` 收官）｜`colab_3d_v2v` 声明式 3D 运镜（0 算力纯 NumPy 线框预演 + 无头 Blender 编译器）+ 2TB Drive 14 底座双模云端 ComfyUI + 本机 `127.0.0.1:8188` HTTP/`/ws` 透明鉴权代理桥 + `128/128` 单测** — *Codex `GPT-6.2 Astra` 构建 + `Carbon High` 双轨终审 `PASS` 并实机热同步*（2026-12-13）
 - [x] **`v0.3.0-g9`（`G1→G4→G7 已验子集→G9` 收官）｜`studio_web` TS 模块化重铸 + Bunko/Comfy/MuseWish 开放协议桥 + F1 Ingredients 手工包/Gate 0 锁 + F2 本地 Cubic Bézier 运镜草稿台与 `Pack_04` 2.5D 合成内核 + RTX 5070 `h264_nvenc` 实片验证 + `PolyForm` 防商用协议封版（`222` 测试 PASS）** — *Dot `6×6.3 Astra` 构建 + `Carbon High` Windows/浏览器双轨终审 `PASS`*（2026-12-17）
+- [x] **`v0.3.0`（`G12→G13` Stage 2 正式封版）｜Windows 原生 NTFS `NtCreateFile` 安全落盘与跨进程租约 + `Pack_04` 1080p 带声口型成片管线 + Studio 逐镜运镜曲线持久化 + 防重扣费原子账本 `flow_jobs_ledger` 与审批门控 `seedance_provider`（`250` 测试 + 双轨终审 PASS）** — *Dot `6×6.3 Astra` 构建 + `Carbon High` Windows 11/浏览器双轨终审 `PASS` 并热同步*（2026-12-17）

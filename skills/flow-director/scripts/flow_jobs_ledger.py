@@ -99,15 +99,19 @@ class FlowJobsLedger:
                  | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_CLOEXEC', 0))
         fd = os.open(self.index, flags)
         with os.fdopen(fd, 'rb') as stream:
-            check(os.path.samestat(before, os.fstat(stream.fileno()))
+            opened = os.fstat(stream.fileno())
+            check(os.path.samestat(before, opened)
                   and os.path.samestat(before, local_stat(self.index)), 'ledger_file_changed')
             raw = stream.read(MAX_BYTES + 1)
             after = os.fstat(stream.fileno())
             named = local_stat(self.index)
             check(os.path.samestat(before, after) and os.path.samestat(before, named)
+                  and (opened.st_size, opened.st_mtime_ns, opened.st_ctime_ns) ==
+                      (after.st_size, after.st_mtime_ns, after.st_ctime_ns)
                   and (before.st_size, before.st_mtime_ns, before.st_ctime_ns) ==
-                      (after.st_size, after.st_mtime_ns, after.st_ctime_ns) ==
-                      (named.st_size, named.st_mtime_ns, named.st_ctime_ns), 'ledger_file_changed')
+                      (named.st_size, named.st_mtime_ns, named.st_ctime_ns)
+                  and (before.st_size, before.st_mtime_ns) ==
+                      (after.st_size, after.st_mtime_ns), 'ledger_file_changed')
         check(len(raw) <= MAX_BYTES)
         try:
             data = json.loads(raw.decode('ascii'), object_pairs_hook=_strict_object, parse_constant=_reject_constant)

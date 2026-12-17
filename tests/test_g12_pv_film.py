@@ -192,6 +192,13 @@ class Pack04FilmTests(unittest.TestCase):
         return pv_pack.PvPreview(media["preview.mp4"], media["lyrics.srt"], media["preview.json"])
 
     def test_real_full_size_decoded_mouth_aac_timestamps_and_no_overwrite(self):
+        try:
+            for tool in ("ffmpeg", "ffprobe"):
+                resolve_tool(tool)
+        except FileNotFoundError:
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                self.fail("Required real FFmpeg/ffprobe were not installed")
+            self.skipTest("FFmpeg/ffprobe not installed on host")
         for profile, w, h, fps, rate, tail, impacts in (
             ("landscape_1080p60", 1920, 1080, 60, 44_100, True, [15, 45, 90]),
             ("portrait_1080p50", 1080, 1920, 50, 48_000, False, [13, 38, 75]),

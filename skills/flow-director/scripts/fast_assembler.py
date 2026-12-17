@@ -62,8 +62,10 @@ class ToolResolver:
         found = shutil.which(name)
         if found:
             candidates.append(Path(found))
-        if not ai:
-            candidates.append(Path(r"D:\lenovo\Documents\oopz")/exe)
+        if not ai and os.name == "nt":
+            user = os.getenv("USERNAME")
+            if user:
+                candidates.append(Path("D:/") / user / "Documents" / "oopz" / exe)
         for path in candidates:
             if path.is_file():
                 return str(path.resolve())
