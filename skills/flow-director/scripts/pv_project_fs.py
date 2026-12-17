@@ -264,6 +264,14 @@ def _opened(raw: str, parts: tuple[str, ...], uid: int, rename):
 
 @contextmanager
 def owner_project(raw: str, *, write: bool):
+    if os.name == "nt":
+        try:
+            from ._windows_pv_fs import owner_project as windows_project
+        except (ImportError, AttributeError, OSError):
+            raise PvInputError("pv_windows_descriptor_required") from None
+        with windows_project(raw, write=write) as project:
+            yield project
+        return
     rename = _platform()
     parts = _parts(raw)
     from fcntl import LOCK_EX, LOCK_NB, LOCK_SH, LOCK_UN, flock

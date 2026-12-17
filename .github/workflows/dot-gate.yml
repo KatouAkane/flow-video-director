@@ -55,3 +55,34 @@ jobs:
       - name: Flow F0 renderer repeatability diagnosis
         if: ${{ github.ref == 'refs/heads/dot/g4-flow-f0' || (github.event_name == 'pull_request' && github.head_ref == 'dot/g4-flow-f0' && github.event.pull_request.head.repo.full_name == github.repository) }}
         run: python3 -B scripts/diagnose_pack_renderer_drift.py
+
+  windows-native-pv:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      FLOW_PROTECTED_ROOTS: ${{ github.workspace }}
+      FLOW_WIN_PV_REQUIRED: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - name: Install the portable test dependencies
+        run: python -m pip install --disable-pip-version-check pillow numpy
+      - name: Prove handle-relative owner publishing on local NTFS
+        shell: powershell
+        run: |
+          $letter = $env:SystemDrive.TrimEnd(':')
+          $volume = Get-Volume -DriveLetter $letter -ErrorAction Stop
+          if ($volume.FileSystem -ne 'NTFS') { throw 'The SystemDrive is not NTFS' }
+          $homePath = [Environment]::GetFolderPath('UserProfile')
+          if (-not $homePath.StartsWith(($env:SystemDrive + '\'), [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'The test scratch must be on SystemDrive'
+          }
+          $env:FLOW_WIN_PV_TMP = $homePath
+          python -B -m unittest discover -s tests -p 'test_g12_windows_pv_fs.py' -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
