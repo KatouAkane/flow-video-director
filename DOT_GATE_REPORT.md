@@ -92,3 +92,13 @@ python3 -B scripts/check_portable.py
 - 同一 Linux/FFmpeg 8.0.1-3ubuntu2 构建上，辉光样片在实际编码、解码和新进程复跑中一致：64×36、35 mm、60 fps 的 6 帧时间戳为 0–5000；36×64、50 mm、50 fps 的 5 帧为 0–4800。两组逐帧校验，时间基均为 1/60000，仅视频。开启辉光改变 RGB、MP4 与解码帧；显式零强度与不启用效果逐字节一致。对照 `a39e24d`，原 F2、Pack_04、所有者 CLI 和受保护 Studio 的八条无辉光校验记录完全一致，覆盖原 RGB/成片/解码与适用的字幕、清单 SHA-256。每次 205 项通过（去重后 203 项），19 项 Windows 专属测试跳过。
 
 两项均只用合成内容，留在未合并的 [Draft #3](https://github.com/KatouAkane/flow-video-director-dot/pull/3)。辉光未接入 Board 或 Pack_04 默认预演；未验收真实素材、4K、Windows、GPU、外部提供方或其他进阶特效。以上不是性能测试，G4 主基准仍为 `not_comparable`。
+
+
+## G18 Wave 1 保底验收（2026-12-18 JST）
+
+- 四仓交叉基线：Bunko `bdc5a527c10b002481cb62bd1ece395cd1df8b03`；Comfy `74fc28fc4fbecffdc59ae1693fc2c840952da817`；MuseWish `772bd799a40767123e2d05437df57ad4af869536`；Flow `56ed31619a5cda1fbd1b979ba00e6883d42af393`。本节是报告补记，不替代这些已跑产物的原始收据。
+- [G18 联跑](https://github.com/KatouAkane/flow-video-director-dot/actions/runs/50115394130) 17 步退出 0，收录 38 项输入；加固复跑的 MP4、原 WAV/PCM16、ASS/VTT 均逐字节一致。[回放包](https://github.com/KatouAkane/flow-video-director-dot/actions/runs/50115394130/artifacts/17145581772) 为合成数据，保留至 2026-12-25 02:38 JST，不是永久归档。
+- 画面审计：1280×720、24 fps、288 帧、12 秒；PTS 首尾 0 / 287000（1/24000）。Iris 运动/口型取样第一句约 0.33–0.92 秒，第二句约 4.50–5.79 秒；另一路 Twin 不应驱动 Iris（核对线索，非主观观测）。黑板连续可读性、光包边缘观感仍待原生验看。
+- 波形审计：独立 WAV 24 kHz 双声道 PCM16，288000 采样帧；闪避 -7.5000 dB，原 WAV -14.0 LUFS / -4.1 dBTP；MP4 AAC 的 1197 个 40 ms 窗（10 ms 步进）最低相关 0.99808、最差绝对增益差 0.172 dB。计量不替代试听。
+- **原生双遍视听未执行**：云端控制界面未提供可供助手直接接收的连续有声回放。本保底封存按指令采用画面/波形量化替代，不宣称已看完或听完，也不把它算作真机验收。
+- 同线程 Top-10 / Fix-Top-3：① 子进程超时与清理（已修）；② 局部掉音、增益/尾长异常（已修）；③ 输入篡改/发布前分支漂移（已修）；④ 主观原生 AV；⑤ 源 WAV 与交付 AAC 响度不可混称；⑥ 工具链版本重现；⑦ Windows 11 真机；⑧ 实际 GPU/桌面绘图软件；⑨ preflight 结构化故障报告；⑩ 单镜头及占位字幕的覆盖限制。前三项修复以已链接复跑为证，未修改 Wire A–D。
