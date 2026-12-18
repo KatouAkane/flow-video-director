@@ -32,10 +32,10 @@ IRIS_SHA = "8d033e4c43379d8444f3da61bddd37457345cd7b8d071bb2c46e25b7ca98938f"
 SIZE, RATE, FPS, FRAMES = (1280, 720), 24000, 24, 288
 SAMPLES, AAC_RATE = 288000, 48000
 SEATS = {
-    "bunko": ("bunko-illustrator-dot", "712c6922a4f4340dd6e95e43a07c3cabeff7d815", "dot/g14-wave-plus-cel"),
-    "comfy": ("comfy-scratch-studio-dot", "c479cd0400825c90f822da4906bfdc4e8a3e6e36", "dot/g15-wave-plus-psd"),
-    "muse": ("muse-wish-studio-dot", "b989f630c2cb0a37968cccbd6418de7d645b4105", "dot/g16-wave-plus-audio"),
-    "flow": ("flow-video-director-dot", "3163748590f62ddaac74d9bc9bce50ff3b78dd4f", "dot/g17-wave-plus-flow"),
+    "bunko": ("bunko-illustrator-dot", "712c6922a4f4340dd6e95e43a07c3cabeff7d815", "dot/g18-wave-plus-w1-polish"),
+    "comfy": ("comfy-scratch-studio-dot", "c479cd0400825c90f822da4906bfdc4e8a3e6e36", "dot/g18-wave-plus-w1-polish"),
+    "muse": ("muse-wish-studio-dot", "b989f630c2cb0a37968cccbd6418de7d645b4105", "dot/g18-wave-plus-w1-polish"),
+    "flow": ("flow-video-director-dot", "3163748590f62ddaac74d9bc9bce50ff3b78dd4f", "dot/g18-wave-plus-w1-polish"),
 }
 EYES = ("open", "half", "closed")
 MOUTHS = ("closed", "half_a_e", "open_a_o")
