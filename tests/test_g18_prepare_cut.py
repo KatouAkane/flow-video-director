@@ -58,7 +58,7 @@ class CanonicalGlue(unittest.TestCase):
             self.assertEqual(len(got), 38)
             fetch = receipt(pins, got, synthetic_exits())
             self.assertEqual(fetch["upstream"]["flow"]["head_sha"], pins["flow"])
-            self.assertEqual(fetch["upstream"]["flow"]["branch"], "dot/g17-wave-plus-flow")
+            self.assertEqual(fetch["upstream"]["flow"]["branch"], "dot/g18-wave-plus-w1-polish")
             self.assertNotIn("g18_input_receipt.json", fetch["files"])
             self.assertEqual(got["bunko/iris.csrecipe.json"], digest((root/"bunko/iris.csrecipe.json").read_bytes()))
             (root/"g18_input_receipt.json").write_bytes(wire(fetch))
