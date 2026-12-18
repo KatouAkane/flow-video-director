@@ -1,0 +1,174 @@
+name: G23 synthetic six-cut integration
+
+on:
+  push:
+    branches:
+      - dot/g23-wave-plus-w2-integration
+
+permissions:
+  contents: read
+
+concurrency:
+  group: g23-synthetic-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  canonical-six-cut:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      BUNKO_SHA: 1f31d4a787d14777edcafa06a78c2afe137fdb52
+      COMFY_SHA: 027c69ece2590c4dc79e4f1e94f9f4f6bc5bbd7d
+      MUSE_SHA: d0291c999dd268875e7a35e47ce9bb4225bfdeb2
+      FLOW_G22_SHA: 2f94dd18504d51c37ee155b3e20a6f553d38b5a0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: KatouAkane/bunko-illustrator-dot
+          ref: ${{ env.BUNKO_SHA }}
+          path: _g23_repos/bunko
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: KatouAkane/comfy-scratch-studio-dot
+          ref: ${{ env.COMFY_SHA }}
+          path: _g23_repos/comfy
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: KatouAkane/muse-wish-studio-dot
+          ref: ${{ env.MUSE_SHA }}
+          path: _g23_repos/muse
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install existing media test dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg libsndfile1 fonts-noto-cjk
+          python3 -m pip install --disable-pip-version-check pillow numpy scipy soundfile fastapi uvicorn python-multipart pypinyin httpx
+          npm ci --prefix _g23_repos/comfy --no-audit --no-fund
+      - name: Execute four pinned producers and export six 24fps cuts
+        id: render
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+          root="$(realpath "$GITHUB_WORKSPACE")"
+          repo="$root/_g23_repos"
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ]
+          git merge-base --is-ancestor "$FLOW_G22_SHA" "$GITHUB_SHA"
+          [ "$(git -C "$repo/bunko" rev-parse HEAD)" = "$BUNKO_SHA" ]
+          [ "$(git -C "$repo/comfy" rev-parse HEAD)" = "$COMFY_SHA" ]
+          [ "$(git -C "$repo/muse" rev-parse HEAD)" = "$MUSE_SHA" ]
+          for seat in bunko comfy muse; do git -C "$repo/$seat" diff --quiet HEAD; done
+          scratch="$(mktemp -d "$(realpath "$RUNNER_TEMP")/g23-six.XXXXXXXX")"
+          input="$scratch/inputs"
+          source="$scratch/legacy_source"
+          legacy="$scratch/legacy_b"
+          out="$scratch/rendered"
+          mkdir "$input" "$source"
+          test ! -e "$repo/muse/scripts/produce_g23_audio_evidence.py"
+          test ! -e "$repo/bunko/scripts/produce_g23_bunko.py"
+          test ! -e "$repo/comfy/scripts/g23-comfy-pixels-evidence.mjs"
+          install -m 600 scripts/g23_stations/produce_g23_audio_evidence.py "$repo/muse/scripts/"
+          install -m 600 scripts/g23_stations/produce_g23_bunko.py "$repo/bunko/scripts/"
+          install -m 600 scripts/g23_stations/g23-comfy-pixels-evidence.mjs "$repo/comfy/scripts/"
+
+          (cd "$repo/muse" && timeout 180s python3 -B scripts/produce_g23_audio_evidence.py --out-dir "$input/muse")
+          printf '%s\n' 'G23_STAGE muse_audio exit=0'
+          python3 -I -B - "$root" "$source" <<'PY'
+          import sys
+          from pathlib import Path
+          checkout, source = map(Path, sys.argv[1:])
+          sys.path.insert(0, str(checkout / "scripts"))
+          from prepare_g18_cut import source_art
+          source_art(source)
+          PY
+          (cd "$repo/bunko" && timeout 90s python3 -B skills/bunko-illustrate/scripts/puppet_pack_cli.py \
+             --manifest "$source/puppet_input.json" --asset-root "$source" --out-dir "$legacy")
+          (cd "$repo/bunko" && timeout 90s python3 -B scripts/produce_g23_bunko.py \
+             --source-b "$legacy/character_puppet_pack.json" --timing "$input/muse/C/anime_timing_grid.json" \
+             --flow-revision "$FLOW_G22_SHA" --out "$input/bunko")
+          printf '%s\n' 'G23_STAGE bunko_storyboard exit=0'
+          (cd "$repo/comfy" && timeout 150s node scripts/g23-comfy-pixels-evidence.mjs "$input")
+          printf '%s\n' 'G23_STAGE comfy_psd_timesheet exit=0'
+          timeout 600s python3 -B skills/flow-director/scripts/g23_cut_review.py \
+             --input-root "$input" --out "$out"
+          printf '%s\n' 'G23_STAGE flow_preview_and_fcpxml exit=0'
+          for seat in bunko comfy muse; do git -C "$repo/$seat" diff --quiet HEAD; done
+
+          python3 -I -B - "$input" "$out" <<'PY'
+          from hashlib import sha256
+          from pathlib import Path
+          import json
+          import os
+          import sys
+
+          inputs, out = map(Path, sys.argv[1:])
+          named = ("g23_animatic.mp4", "g23_edit_package.zip", "g23_report.json")
+          files = {}
+          for name in named:
+              p = out / name
+              if p.is_symlink() or not p.is_file() or not 0 < p.stat().st_size <= 128 * 1024**2:
+                  raise SystemExit("G23 result missing, oversized or not an ordinary file")
+              digest = sha256()
+              with p.open("rb") as f:
+                  for block in iter(lambda: f.read(1024**2), b""):
+                      digest.update(block)
+              files[name] = {"bytes": p.stat().st_size, "sha256": digest.hexdigest()}
+          receipt = {
+              "type": "g23_canonical_source_witness_v1",
+              "synthetic_only": True,
+              "native_av": "not_run",
+              "sealed": False,
+              "input_captures": {
+                  v: sha256((inputs / v).read_bytes()).hexdigest()
+                  for v in ("muse/C/anime_timing_grid.json", "muse/D/dialogue_mix_manifest.json",
+                            "muse/D/dialogue_stems_manifest.json", "bunko/universe.json",
+                            "bunko/bunko_receipt.json", "muse/g23_audio_evidence.json")
+              },
+              "pins": {k: os.environ[v] for k, v in (
+                  ("bunko", "BUNKO_SHA"), ("comfy", "COMFY_SHA"), ("muse", "MUSE_SHA"),
+                  ("flow_g22", "FLOW_G22_SHA"), ("flow_g23", "GITHUB_SHA"))},
+              "files": files,
+              "stages_exit": {"muse_audio": 0, "bunko_storyboard": 0, "comfy_psd_timesheet": 0,
+                              "flow_preview_and_fcpxml": 0},
+          }
+          with (out / "g23_provenance.json").open("x", encoding="utf-8") as f:
+              f.write(json.dumps(receipt, sort_keys=True, separators=(",", ":")) + "\n")
+          print(json.dumps(receipt, sort_keys=True, separators=(",", ":")))
+          PY
+
+          verify_ref() {
+            local name="$1" b="$2" sha="$3" ref="refs/heads/$2"
+            [ "$(timeout 30s git ls-remote --exit-code --refs "https://github.com/KatouAkane/$name" "$ref")" = "$(printf '%s\t%s' "$sha" "$ref")" ]
+          }
+          verify_ref bunko-illustrator-dot dot/g19-wave-plus-cuts "$BUNKO_SHA"
+          verify_ref comfy-scratch-studio-dot dot/g20-wave-plus-psd-review "$COMFY_SHA"
+          verify_ref muse-wish-studio-dot dot/g21-wave-plus-dialogue "$MUSE_SHA"
+          verify_ref flow-video-director-dot dot/g22-wave-plus-animatic "$FLOW_G22_SHA"
+          verify_ref flow-video-director-dot dot/g23-wave-plus-w2-integration "$GITHUB_SHA"
+          printf 'out=%s\n' "$out" >> "$GITHUB_OUTPUT"
+      - name: Publish only generated review media and closed reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: g23-six-cut-${{ github.sha }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            ${{ steps.render.outputs.out }}/g23_animatic.mp4
+            ${{ steps.render.outputs.out }}/g23_edit_package.zip
+            ${{ steps.render.outputs.out }}/g23_report.json
+            ${{ steps.render.outputs.out }}/g23_provenance.json
