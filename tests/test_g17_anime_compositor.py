@@ -1,6 +1,7 @@
 """Focused G17 compositor proofs. G18 four-repository and listening are separate."""
 from hashlib import sha256
 import json
+import os
 import subprocess
 import unittest
 
@@ -128,6 +129,13 @@ class AnimeCompositorTests(unittest.TestCase):
         self.assertEqual(len(shot.frame(32)), 320*180*3)
 
     def test_real_mp4_contains_24fps_causal_picture_and_audible_pcm(self):
+        try:
+            for tool in ("ffmpeg", "ffprobe"):
+                resolve_tool(tool)
+        except FileNotFoundError:
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                self.fail("Required real FFmpeg/ffprobe were not installed")
+            self.skipTest("FFmpeg/ffprobe not installed on host")
         shot = _shot(self.source, anime.CameraMove((-12, 0), (12, 0)))
         film = anime.render_anime(shot)  # independent internal ffprobe checks every video/audio PTS
         self.assertEqual((film.width, film.height, film.fps, film.frame_count), (320, 180, 24, 96))

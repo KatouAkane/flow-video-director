@@ -1,12 +1,12 @@
-# PROJECT_RULES — `flow-video-director` 项目宪法（v0.1 · T000 契约冻结）
+# PROJECT_RULES — `flow-video-director` 项目宪法（v0.4 · Wave Plus W2 契约冻结）
 
-> **定位**：面向 Antigravity（Windows 11 + **NVIDIA GeForce RTX 5070 Laptop GPU 8GB VRAM · NVENC**）的**零封号 Google Flow 商业大片（`tvc_trailer`）与 4K 无缝循环动态壁纸（`live_wallpaper`）全链路导演插件**，松耦合打通 `muse-wish-studio`（MIT 配乐与 BPM 节拍网格）及 `bunko-illustrator`（锁脸角色原画）。
+> **定位**：面向 Antigravity（Windows 11 + **NVIDIA GeForce RTX 5070 Laptop GPU 8GB VRAM · NVENC**）的**零封号 Google Flow 商业大片（`tvc_trailer`）、4K 无缝循环动态壁纸（`live_wallpaper`）、叙事连戏（`narrative_cut`）、3D 运镜（`colab_3d_v2v`）与 24fps 番剧整集预演导演插件**（仓库源码遵循根目录 `PolyForm Noncommercial License 1.0.0`，第三方依赖与动效包坚持 MIT/Apache-2.0 洁净室合规，见 `THIRD_PARTY_NOTICES.md`），松耦合打通 `muse-wish-studio`、`bunko-illustrator` 与 `dsh-plugin-comfy-scratch`。
 
 ---
 
 ## 1. 宿主形态与目录物理隔离红线（Antigravity Plugin Spec）
 
-1. **标准包结构**：源码维护于 `d:\ai\gemini\Software Engineering\projects\flow-video-director\`，通过 `sync-plugin.ps1` 一键镜像至 `C:\Users\lenovo\.gemini\config\plugins\flow-video-director\`：
+1. **标准包结构**：源码维护于 `<WORKSPACE_ROOT>/projects/flow-video-director/`，通过 `sync-plugin.ps1` 一键镜像至 `~/.gemini/config/plugins/flow-video-director/`：
    ```text
    flow-video-director/
    ├── plugin.json                        # 仅含官方白名单顶层字段 (name/displayName/version/description/logo/suggestedPrompts)
@@ -20,7 +20,7 @@
    │   └── scripts/                       # 0-Token Python 心脏引擎 (M1 核心)
    └── tests/                             # 纯离线确定性回归单测 (Pillow + NumPy + stdlib wave)
    ```
-2. **产出物零污染隔离**：所有制片工程、分镜单、Flow `720p` 原始素材、12 帧接触表、去水印帧与 `4K` 成片默认统一写入 **`d:\ai\gemini\视频\projects\<project_id>\`**（便携二进制存放于 `d:\ai\gemini\视频\.tools\`，亦支持 `--out <repo>/assets/video/`）；**严禁**写入本源码库或 `~/.gemini/config/plugins/`。
+2. **产出物零污染隔离**：所有制片工程、分镜单、Flow `720p` 原始素材、12 帧接触表、去水印帧与 `4K` 成片默认统一写入 **`<VIDEO_PROJECTS_ROOT>/<project_id>/`**（便携二进制存放于 `<VIDEO_TOOLS_ROOT>`，亦支持 `--out <repo>/assets/video/`）；**严禁**写入本源码库或 `~/.gemini/config/plugins/`。
 3. **生命周期禁令**：严禁脚本直接篡改 `~/.gemini/config/config.json`；交付后统一引导通过 `[flow-video-director](customization://flow-video-director)` 管理。
 
 ---
@@ -44,7 +44,7 @@
    - 任何镜头送入 Flow 或官方付费 API 前，必须生成确定性报价单（镜头数、模型档位、`x1/x3` 抽卡倍率、预计总积分/金额、占月度 `1,000` 或 `25,000` 池比例）；**未经人工确认严禁开拍，单次预计 `> 200` Flow 积分触发显式高额二次确认**。
 2. **Gate 1 — 静帧锁品牌与深暗底验白边（`max_retries = 1` 硬熔断）**：
    - 商业 TVC / 产品宣传片中的所有品牌 Logo、UI 截图、包装文字与定版 KV **严禁交给视频模型直接生成**，必须走 `4K` 静帧抠图铺 `#111111` 深暗底检测边缘白边残影 + 字体样张对比；
-   - **主会话 TTFT 缓存隔离**：主会话严禁 `read_file(*.png/*.jpg)`，视觉核验一律派发只读 `research` 子代理（**省略 `Model` 参数继承宿主模型**）返回纯文本结论；每道视觉门禁最多返修 **1 轮**，未达标立即挂起交人工。
+   - **主会话 TTFT 缓存隔离（与 `rules/AGENTS.md` 铁律 3 及全局配额路由对齐）**：主会话严禁 `read_file(*.png/*.jpg)`，视觉核验一律派发只读 `research` 子代理（**显式指定 `Model="pro"` 或快速验边 `Model="flash"`，避免省略 `Model` 参数继承宿主 `Carbon` 3× 计费**）返回纯文本结论；每道视觉门禁最多返修 **1 轮**，未达标立即挂起交人工。
 3. **Gate 2 — 相邻帧像素位移抓隐性跳帧 + 12 帧截尾救废片 + 循环接缝校验（`frame_qa.py`）**：
    - 对每段 `720p` 原始视频计算逐帧灰度平均绝对位移序列 $d_t = \text{mean}(|I_t - I_{t-1}|)$，自动识别周期性倍步跳帧（如每 4 帧出现 $> 1.8\times$ 局部中位数的隐性卡顿）及尾部崩坏区间；
    - 均匀抽取 12 帧合成带时间戳标尺的 `contact_sheet.jpg`，并自动裁出前段零跳帧、零崩坏的最佳连续时间窗（**0 积分救回尾部穿帮镜头**）；
@@ -52,8 +52,8 @@
 4. **Gate 3 — `Clean Base Patch` 原画角亮度匹配羽化无损去水印（`clean_patch.py`）**：
    - 针对锁死机位 / 首尾同帧 `720p` 视频角落默认水印，严禁使用模糊涂抹滤镜（会导致帧间闪烁糊块）；
    - 必须从本地无水印高清原画裁取对应归一化坐标区域，利用水印框外围干净环带（Ring）逐帧拟合线性亮度增益 $y = a \cdot x + b$，再通过二维升余弦（Raised-Cosine）羽化遮罩回贴，实现 **零糊块、零帧间闪烁** 去水印。
-5. **100% MIT / Apache-2.0 洁净室合规**：
-   - 严禁引入任何 `GPL` / `AGPL` / `Noncommercial` 代码或商业席位受限框架（如不用 `wrong-nebula/forma`、不强绑企业受限许可证）；高阶代码动效包统一采用纯 `HTML + CSS + GSAP / Web Animations` 确定性帧渲染方案。
+5. **仓库协议与依赖/动效包洁净室合规**：
+   - 仓库源码采用根目录 `LICENSE` 的 **`PolyForm Noncommercial License 1.0.0`**（创作者自制视频/工程归属豁免见 `THIRD_PARTY_NOTICES.md`）；第三方依赖与内置高阶代码动效包严格坚持 100% `MIT` / `Apache-2.0` 洁净室合规，严禁引入 `GPL` / `AGPL` 或商业席位受限框架（如 `wrong-nebula/forma`）。
 
 ---
 
@@ -71,7 +71,7 @@
 ## 5. 跨插件生态协同、一鱼两吃与路线图
 
 1. **生态松耦合接口**：
-   - 支持可选传入 `--bgm-project d:\ai\gemini\音乐\projects\<id>\project.json` 读取 `muse-wish-studio` 的 MIT 原创音频与 `bpm` 节拍网格自动对齐切镜点（亦支持普通本地 `.mp3/.wav` 能量包络测拍或纯静音壁纸）；
+   - 支持可选传入 `--bgm-project <MUSEWISH_DATA_ROOT>/projects/<id>/project.json` 读取 `muse-wish-studio` 的原创音频与 `bpm` 节拍网格自动对齐切镜点（亦支持普通本地 `.mp3/.wav` 能量包络测拍或纯静音壁纸）；
    - 内置纯 `NumPy` 频谱平坦度/窄带谐波检测器，自动剔除混入钢琴/背景乐杂音的脏 Veo 原声轨，仅保留干净干声 ASMR（水花/切割咔嚓声）与 BGM 混音并标准化至 **`-14 LUFS`**；
    - 支持可选读取 `bunko-illustrator` 的 `visual_dna.json`（提取 `locked_ref_image` 与色板）直通动态立绘壁纸管线。
 2. **一鱼两吃（`--making-of`）**：支持一键并行渲染一支「左/上：无水印原画或 12 帧质检分镜表 vs 右/下：实景 4K/50fps 成片」的分屏幕后花絮短片，供直接发 X / 小黑盒技术帖获客。
