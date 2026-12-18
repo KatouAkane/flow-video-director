@@ -276,7 +276,7 @@ def _episodes(universe, replacements):
     check(0 < len(focus) < 6, "edit_dependency_fixture")
     orig = plan_universe(universe | {"cuts":before})
     edit = plan_universe(universe | {"cuts":rows})
-    keys_a, keys_b = ({j.cut_id:j.render_key for j in ep.jobs} for ep in (orig,edit))
+    keys_a, keys_b = ({j.cut.cut_id:j.render_key for j in ep.jobs} for ep in (orig,edit))
     dirty = [k for k in CUTS if keys_a[k] != keys_b[k]]
     check(dirty == focus, "edit_cache_invalidation_scope")
     return universe | {"cuts":rows}, dirty, expected_cross
